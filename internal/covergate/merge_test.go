@@ -1126,6 +1126,10 @@ func TestArtifactCoverageNormalizeGitSHAHandlesEveryHexClass(t *testing.T) {
 
 func TestArtifactCoverageWithinDirectory(t *testing.T) {
 	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	inside := filepath.Join(root, "sub")
 	if err := os.MkdirAll(inside, 0o755); err != nil {
 		t.Fatalf("create nested directory: %v", err)

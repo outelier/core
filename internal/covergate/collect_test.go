@@ -2,9 +2,11 @@ package covergate
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -106,7 +108,7 @@ func main() {
 	}
 
 	func TestChildExecutable(t *testing.T) {
-		binary := filepath.Join(t.TempDir(), "child")
+		binary := filepath.Join(t.TempDir(), "child.exe")
 		build := exec.Command("go", "build", "-o", binary, ".")
 		if out, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("build child executable: %v\n%s", err, out)
@@ -412,7 +414,7 @@ func TestBuildsTestdataTool(t *testing.T) {
 	if Value() != 1 {
 		t.Fatal("bad value")
 	}
-	binary := filepath.Join(t.TempDir(), "tool")
+	binary := filepath.Join(t.TempDir(), "tool.exe")
 	if out, err := exec.Command("go", "build", "-o", binary, "./testdata/tool").CombinedOutput(); err != nil {
 		t.Fatalf("build testdata tool: %v\n%s", err, out)
 	}
@@ -469,7 +471,7 @@ import (
 )
 
 func TestScrubbedChild(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "child")
+	binary := filepath.Join(t.TempDir(), "child.exe")
 	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build child: %v\n%s", err, out)
 	}
@@ -640,7 +642,7 @@ import (
 )
 
 func TestChildExecutable(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "child")
+	binary := filepath.Join(t.TempDir(), "child.exe")
 	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build child: %v\n%s", err, out)
 	}
@@ -677,6 +679,10 @@ func TestOverlayGoFlagsQuotesWhitespace(t *testing.T) {
 	root := fixtureModule(t)
 	writeTestFile(t, root, "main.go", "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"original\") }\n")
 	writeTestFile(t, root, "overlay/main.go", "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"replaced\") }\n")
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	overlayDir := filepath.Join(t.TempDir(), "overlay dir")
 	if err := os.MkdirAll(overlayDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -710,8 +716,12 @@ func TestParseWorkDirRequiresOwnedParent(t *testing.T) {
 	if err := os.MkdirAll(inside, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := parseWorkDir("WORK="+inside, owned); err != nil || got != inside {
-		t.Fatalf("parseWorkDir owned path = %q, %v", got, err)
+	canonicalInside, err := filepath.EvalSymlinks(inside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := parseWorkDir("WORK="+inside, owned); err != nil || got != canonicalInside {
+		t.Fatalf("parseWorkDir owned path = %q, %v; want %q", got, err, canonicalInside)
 	}
 	outside := t.TempDir()
 	if _, err := parseWorkDir("WORK="+outside, owned); err == nil {
@@ -990,8 +1000,24 @@ func TestPrepareOutputManagesArtifacts(t *testing.T) {
 		file := writeTestFile(t, t.TempDir(), "parent", "not a directory")
 		if _, err := prepareOutput(filepath.Join(file, "child")); err == nil {
 			t.Fatal("prepareOutput accepted a path below a regular file")
-		} else if !strings.Contains(err.Error(), "stat --out") {
-			t.Fatalf("parent file error = %v", err)
+		} else {
+			want := "stat --out"
+			if runtime.GOOS == "windows" {
+				want = "create --out"
+			}
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("parent file error = %v, want %q", err, want)
+			}
+		}
+	})
+
+	t.Run("stat failure", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "coverage")
+		_, err := prepareOutputWithStat(out, filepath.Abs, func(string) (os.FileInfo, error) {
+			return nil, errors.New("synthetic stat failure")
+		})
+		if err == nil || !strings.Contains(err.Error(), "stat --out") {
+			t.Fatalf("error = %v, want stat --out", err)
 		}
 	})
 
@@ -1576,7 +1602,9 @@ func TestDecide(t *testing.T) {
 func TestCollectIntoRejectsUnusableWorkDirectory(t *testing.T) {
 	out := t.TempDir()
 	blocked := writeTestFile(t, t.TempDir(), "tmp", "not a directory")
-	t.Setenv("TMPDIR", blocked)
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, blocked)
+	}
 	err := collectInto(out, SourceSet{Module: ModuleInfo{Root: t.TempDir()}}, Provenance{})
 	if err == nil || !strings.Contains(err.Error(), "create work directory") {
 		t.Fatalf("error = %v, want create work directory", err)
@@ -1676,19 +1704,16 @@ func TestUsed(t *testing.T) {
 	}
 }
 
-func TestCollectStatementsRejectsUnreadableStatementProfile(t *testing.T) {
-	root := fixtureModule(t)
-	writeTestFile(t, root, "lib.go", "package sample\n\nfunc Used() {}\n")
-	writeTestFile(t, root, "lib_test.go", "package sample\n\nimport \"testing\"\n\nfunc TestUsed(t *testing.T) { Used() }\n")
-	set, err := SelectSources(root, nil)
-	if err != nil {
-		t.Fatalf("SelectSources: %v", err)
-	}
+func TestFinishStatementRunRejectsMalformedProfile(t *testing.T) {
 	work := t.TempDir()
-	if err := os.Symlink(os.DevNull, filepath.Join(work, "statements.cover")); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
+	goTmp := filepath.Join(work, "gotmp-statement")
+	goWork := filepath.Join(goTmp, "go-build")
+	if err := os.MkdirAll(goWork, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	_, _, _, err = collectStatements(set, work)
+	profile := writeTestFile(t, work, "statements.cover", "")
+	output := "WORK=" + goWork + "\n" + `{"Action":"pass","Package":"example.com/fixture","Test":"TestUsed"}`
+	_, _, _, err := finishStatementRun(output, profile, goTmp, work, SourceSet{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "no mode line") {
 		t.Fatalf("error = %v, want no mode line", err)
 	}
@@ -1715,7 +1740,7 @@ func TestSetModeTool(t *testing.T) {
 	if err := os.MkdirAll(coverDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	binary := filepath.Join(t.TempDir(), "tool")
+	binary := filepath.Join(t.TempDir(), "tool.exe")
 	build := exec.Command("go", "build", "-cover", "-covermode=set", "-o", binary, "./testdata/tool")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build set-mode tool: %v\n%s", err, out)

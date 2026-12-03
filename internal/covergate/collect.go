@@ -170,11 +170,15 @@ func resolveOutput(out string, abs func(string) (string, error)) (string, error)
 }
 
 func prepareOutput(out string) (string, error) {
-	abs, err := resolveOutput(out, filepath.Abs)
+	return prepareOutputWithStat(out, filepath.Abs, os.Stat)
+}
+
+func prepareOutputWithStat(out string, absFunc func(string) (string, error), statFunc func(string) (os.FileInfo, error)) (string, error) {
+	abs, err := resolveOutput(out, absFunc)
 	if err != nil {
 		return "", err
 	}
-	if info, err := os.Stat(abs); err == nil {
+	if info, err := statFunc(abs); err == nil {
 		if !info.IsDir() {
 			return "", fmt.Errorf("covergate: --out %q is not a directory", abs)
 		}
@@ -257,6 +261,7 @@ func runGit(dir string, args ...string) (string, error) {
 }
 
 func collectStatements(set SourceSet, work string) ([]Statement, map[string]uint64, TestExecution, error) {
+
 	profile := filepath.Join(work, "statements.cover")
 	goTmp := filepath.Join(work, "gotmp-statement")
 	if err := os.MkdirAll(goTmp, 0o755); err != nil {
@@ -275,7 +280,11 @@ func collectStatements(set SourceSet, work string) ([]Statement, map[string]uint
 	if err != nil {
 		return nil, nil, TestExecution{}, fmt.Errorf("covergate: ordinary statement test run failed: %w", redactError(err, set.secrets))
 	}
-	execution, goWork, err := parseStatementRun(out, goTmp)
+	return finishStatementRun(out, profile, goTmp, work, set, env)
+}
+
+func finishStatementRun(output, profile, goTmp, work string, set SourceSet, env []string) ([]Statement, map[string]uint64, TestExecution, error) {
+	execution, goWork, err := parseStatementRun(output, goTmp)
 	if err != nil {
 		return nil, nil, TestExecution{}, err
 	}

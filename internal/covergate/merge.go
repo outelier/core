@@ -42,6 +42,9 @@ func platformDirName(platform Platform) string {
 }
 
 func withinDirectory(root, path string) bool {
+	if physical, err := filepath.EvalSymlinks(path); err == nil {
+		path = physical
+	}
 	// Rel fails only when the two paths cannot be made relative (for example,
 	// different Windows volumes). Such a path is never inside root, so the
 	// empty result is the correct fail-closed value.

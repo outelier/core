@@ -10,6 +10,24 @@ import (
 	"testing"
 )
 
+func TestSelectSourcesResolvesDirectorySymlinkAlias(t *testing.T) {
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib.go", "package sample\n\nfunc A() {}\n")
+
+	alias := filepath.Join(t.TempDir(), "module-alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("create directory symlink: %v", err)
+	}
+
+	src, err := SelectSources(alias, nil)
+	if err != nil {
+		t.Fatalf("SelectSources through directory symlink: %v", err)
+	}
+	if len(src.Sources) != 1 || src.Sources[0].Path != "lib.go" {
+		t.Fatalf("sources = %v, want only lib.go", src.Sources)
+	}
+}
+
 func TestSelectSourcesUsesGoBuildContext(t *testing.T) {
 	root := fixtureModule(t)
 	writeTestFile(t, root, "lib.go", "package sample\n\nfunc A(flag bool) bool { return flag }\n")
@@ -514,6 +532,11 @@ func TestValidateModuleLocationRequiresModuleRoot(t *testing.T) {
 
 func TestSelectProductionPackagesRejectsInvalid(t *testing.T) {
 	root := fixtureModule(t)
+	var err error
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeTestFile(t, root, "a.go", "package sample\n")
 	writeTestFile(t, root, "nested/go.mod", "module example.com/nested\n\ngo 1.27.4\n")
 	writeTestFile(t, root, "nested/n.go", "package nested\n")
@@ -624,7 +647,15 @@ func TestSelectProductionPackagesRejectsInvalid(t *testing.T) {
 
 func TestSelectProductionPackagesRejectsDuplicates(t *testing.T) {
 	root := fixtureModule(t)
+	var err error
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeTestFile(t, root, "a.go", "package sample\n")
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	modulePath := "example.com/fixture"
 	module := listedModule(modulePath)
 
@@ -651,6 +682,11 @@ func TestSelectProductionPackagesRejectsDuplicates(t *testing.T) {
 
 func TestSelectProductionPackagesSelectsProduction(t *testing.T) {
 	root := fixtureModule(t)
+	var err error
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeTestFile(t, root, "root.go", "package fixture\n")
 	writeTestFile(t, root, "a/a.go", "package a\n")
 	writeTestFile(t, root, "z/z.go", "package z\n")

@@ -743,7 +743,7 @@ func TestSample(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Instrument: %v", err)
 	}
-	absSource, err := filepath.Abs(source)
+	absSource, err := filepath.EvalSymlinks(source)
 	if err != nil {
 		t.Fatalf("abs source: %v", err)
 	}
@@ -809,7 +809,7 @@ var first, second = true, true
 	if err != nil {
 		t.Fatalf("Instrument: %v", err)
 	}
-	absSource, err := filepath.Abs(source)
+	absSource, err := filepath.EvalSymlinks(source)
 	if err != nil {
 		t.Fatalf("abs source: %v", err)
 	}
@@ -842,7 +842,7 @@ var (
 	if err != nil {
 		t.Fatalf("Instrument: %v", err)
 	}
-	absSource, err := filepath.Abs(source)
+	absSource, err := filepath.EvalSymlinks(source)
 	if err != nil {
 		t.Fatalf("abs source: %v", err)
 	}
@@ -1508,7 +1508,7 @@ func TestArrayRange(t *testing.T) {
 	}
 	root, inst := instrumentFixture(t, files)
 
-	absSource, err := filepath.Abs(filepath.Join(root, "array.go"))
+	absSource, err := filepath.EvalSymlinks(filepath.Join(root, "array.go"))
 	if err != nil {
 		t.Fatalf("abs source: %v", err)
 	}
@@ -1824,11 +1824,16 @@ func main() {
 import (
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
 func TestScrubbedChild(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "child")
+	binaryName := "child"
+	if runtime.GOOS == "windows" {
+		binaryName += ".exe"
+	}
+	binary := filepath.Join(t.TempDir(), binaryName)
 	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build child: %v\n%s", err, out)
 	}
@@ -1905,6 +1910,48 @@ func TestDecide(t *testing.T) { Decide(true, true) }
 	}
 }
 
+func TestInstrumentUsesPhysicalOverlayIdentityThroughDirectorySymlink(t *testing.T) {
+	root := fixtureModule(t)
+	writeTestFile(t, root, "sample.go", `package sample
+
+func F(flag bool) {
+	if flag {
+	}
+}
+`)
+	writeTestFile(t, root, "sample_test.go", `package sample
+
+import "testing"
+
+func TestF(t *testing.T) {
+	F(true)
+	F(false)
+}
+`)
+	aliasRoot := filepath.Join(t.TempDir(), "module")
+	if err := os.Symlink(root, aliasRoot); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+
+	inst, err := Instrument([]string{filepath.Join(aliasRoot, "sample.go")}, t.TempDir())
+	if err != nil {
+		t.Fatalf("Instrument: %v", err)
+	}
+	physicalSource, err := filepath.EvalSymlinks(filepath.Join(aliasRoot, "sample.go"))
+	if err != nil {
+		t.Fatalf("resolve physical source: %v", err)
+	}
+	if inst.Replace[physicalSource] == "" {
+		t.Fatalf("overlay does not use physical source identity %q: %v", physicalSource, inst.Replace)
+	}
+
+	hitsPath := hitPaths(t)
+	runInstrumented(t, aliasRoot, inst, hitsPath)
+	if hits := readHitsOrFatal(t, hitsPath); len(hits) != 2 {
+		t.Fatalf("hits = %v, want both physical-path decisions", hits)
+	}
+}
+
 func TestInstrumentWritesOverlayJSON(t *testing.T) {
 	root := fixtureModule(t)
 	source := writeTestFile(t, root, "sample.go", `package sample
@@ -1928,7 +1975,7 @@ func F(flag bool) {
 	if err := json.Unmarshal(data, &config); err != nil {
 		t.Fatalf("parse overlay: %v", err)
 	}
-	absSource, err := filepath.Abs(source)
+	absSource, err := filepath.EvalSymlinks(source)
 	if err != nil {
 		t.Fatalf("abs source: %v", err)
 	}
@@ -2829,7 +2876,11 @@ func Use(flag bool) string {
 	if len(inst.Replace) != 2 {
 		t.Fatalf("replace entries = %d, want one instrumented source and one runtime", len(inst.Replace))
 	}
-	instrumented := readFileOrFatal(t, inst.Replace[source])
+	physical, err := filepath.EvalSymlinks(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instrumented := readFileOrFatal(t, inst.Replace[physical])
 	for _, want := range []string{"func asmValue(x int) int", "covergateHit"} {
 		if !strings.Contains(instrumented, want) {
 			t.Fatalf("instrumented declaration source does not contain %q:\n%s", want, instrumented)

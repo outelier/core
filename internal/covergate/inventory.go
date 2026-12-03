@@ -180,9 +180,10 @@ func loadSources(sources []string) (*loadedSources, error) {
 		if strings.TrimSpace(source) == "" {
 			return nil, errors.New("covergate: empty source path")
 		}
-		abs, absErr := filepath.Abs(source)
-		info, statErr := os.Stat(abs)
-		if err := errors.Join(absErr, statErr); err != nil {
+		lexical, absErr := filepath.Abs(source)
+		info, statErr := os.Stat(lexical)
+		abs, evalErr := filepath.EvalSymlinks(lexical)
+		if err := errors.Join(absErr, statErr, evalErr); err != nil {
 			return nil, fmt.Errorf("covergate: source %q: %w", source, err)
 		}
 		if _, ok := byAbs[abs]; ok {

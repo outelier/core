@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -24,6 +25,13 @@ func TestRunUsage(t *testing.T) {
 	if code := run([]string{"merge"}, &stdout, &stderr); code != 2 {
 		t.Fatalf("merge exit = %d, want 2 before merge is implemented", code)
 	}
+}
+
+func testExecutablePath(dir, name string) string {
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(dir, name)
 }
 
 func cliCoverageRun(args ...string) (code int, stdout, stderr string) {
@@ -122,7 +130,7 @@ func TestCollectCommandSubprocess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binary := filepath.Join(t.TempDir(), "covergate")
+	binary := testExecutablePath(t.TempDir(), "covergate")
 	build := exec.Command("go", "build", "-o", binary, "./cmd/covergate")
 	build.Dir = root
 	build.Env = os.Environ()
@@ -164,7 +172,7 @@ func TestMergeCommandSubprocess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binary := filepath.Join(t.TempDir(), "covergate")
+	binary := testExecutablePath(t.TempDir(), "covergate")
 	build := exec.Command("go", "build", "-o", binary, "./cmd/covergate")
 	build.Dir = root
 	build.Env = os.Environ()

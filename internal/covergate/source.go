@@ -195,8 +195,9 @@ func selectProductionPackages(root, modulePath string, packages []listedPackage,
 			continue
 		}
 
-		relDir, err := filepath.Rel(root, pkg.Dir)
-		if err != nil {
+		physicalDir, evalErr := filepath.EvalSymlinks(pkg.Dir)
+		relDir, relErr := filepath.Rel(root, physicalDir)
+		if err := errors.Join(evalErr, relErr); err != nil {
 			return SourceSet{}, nil, fmt.Errorf("covergate: resolve package %s: %w", pkg.ImportPath, err)
 		}
 		relDir = filepath.ToSlash(relDir)
@@ -222,7 +223,7 @@ func selectProductionPackages(root, modulePath string, packages []listedPackage,
 			if filepath.Ext(name) != ".go" || strings.HasSuffix(name, "_test.go") {
 				return SourceSet{}, nil, fmt.Errorf("covergate: go list returned non-production file %q in %s", name, pkg.ImportPath)
 			}
-			abs := filepath.Join(pkg.Dir, name)
+			abs := filepath.Join(physicalDir, name)
 			sourceRoot, rel, err := moduleIdentity(abs)
 			if err != nil {
 				return SourceSet{}, nil, fmt.Errorf("covergate: source %q: %w", abs, err)
@@ -306,9 +307,10 @@ func moduleDirectory(dir string) (string, error) {
 	if strings.TrimSpace(dir) == "" {
 		dir = "."
 	}
-	abs, absErr := filepath.Abs(dir)
+	lexical, absErr := filepath.Abs(dir)
+	abs, evalErr := filepath.EvalSymlinks(lexical)
 	info, statErr := os.Stat(abs)
-	if err := errors.Join(absErr, statErr); err != nil {
+	if err := errors.Join(absErr, evalErr, statErr); err != nil {
 		return "", fmt.Errorf("covergate: module directory %q: %w", dir, err)
 	}
 	if !info.IsDir() {
