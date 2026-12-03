@@ -175,6 +175,10 @@ func readWitnessProfile(path string, set SourceSet) ([]Statement, error) {
 // for declaration-only packages. It reports whether any metadata remains; an
 // empty directory and an all-empty directory are both valid empty witnesses.
 func removeEmptyMetaFiles(metaDir string) (bool, error) {
+	return removeEmptyMetaFilesWith(metaDir, os.Remove)
+}
+
+func removeEmptyMetaFilesWith(metaDir string, remove func(string) error) (bool, error) {
 	entries, err := os.ReadDir(metaDir)
 	if err != nil {
 		return false, fmt.Errorf("read witness meta directory: %w", err)
@@ -189,7 +193,7 @@ func removeEmptyMetaFiles(metaDir string) (bool, error) {
 			remaining = true
 			continue
 		}
-		if err := os.Remove(filepath.Join(metaDir, entry.Name())); err != nil {
+		if err := remove(filepath.Join(metaDir, entry.Name())); err != nil {
 			return false, fmt.Errorf("remove empty witness meta entry %q: %w", entry.Name(), err)
 		}
 	}
@@ -531,6 +535,10 @@ func validateReportEntry(entry os.DirEntry) error {
 }
 
 func readMergeArtifact(dir string, platform Platform, sha string) (mergeArtifact, error) {
+	return readMergeArtifactWith(dir, platform, sha, os.ReadFile)
+}
+
+func readMergeArtifactWith(dir string, platform Platform, sha string, readFile func(string) ([]byte, error)) (mergeArtifact, error) {
 	name := platformDirName(platform)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -555,7 +563,7 @@ func readMergeArtifact(dir string, platform Platform, sha string) (mergeArtifact
 
 	inventoryPath := filepath.Join(dir, "inventory.json")
 	reportPath := filepath.Join(dir, "report.json")
-	rawInventory, err := os.ReadFile(inventoryPath)
+	rawInventory, err := readFile(inventoryPath)
 	if err != nil {
 		return mergeArtifact{}, fmt.Errorf("covergate: merge %s: read inventory: %w", name, err)
 	}
@@ -564,7 +572,7 @@ func readMergeArtifact(dir string, platform Platform, sha string) (mergeArtifact
 		return mergeArtifact{}, fmt.Errorf("covergate: merge %s: decode inventory: %w", name, err)
 	}
 	var report ReportFile
-	data, err := os.ReadFile(reportPath)
+	data, err := readFile(reportPath)
 	if err != nil {
 		return mergeArtifact{}, fmt.Errorf("covergate: merge %s: read report: %w", name, err)
 	}

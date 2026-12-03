@@ -1356,6 +1356,32 @@ func TestArtifactCoverageReadMergeArtifactRejectsMalformedPairs(t *testing.T) {
 			t.Fatalf("error = %v, want decode report", err)
 		}
 	})
+	t.Run("inventory read failure", func(t *testing.T) {
+		dir := newDir(t)
+		artifactCoverageWritePair(t, dir, artifactCoverageInventory(t, platform, sha))
+		readFile := func(string) ([]byte, error) {
+			return nil, errors.New("inventory read failure")
+		}
+		_, err := readMergeArtifactWith(dir, platform, sha, readFile)
+		if err == nil || !strings.Contains(err.Error(), "read inventory") {
+			t.Fatalf("error = %v, want read inventory", err)
+		}
+	})
+	t.Run("report read failure", func(t *testing.T) {
+		dir := newDir(t)
+		artifactCoverageWritePair(t, dir, artifactCoverageInventory(t, platform, sha))
+		reportPath := filepath.Join(dir, "report.json")
+		readFile := func(path string) ([]byte, error) {
+			if path == reportPath {
+				return nil, errors.New("report read failure")
+			}
+			return os.ReadFile(path)
+		}
+		_, err := readMergeArtifactWith(dir, platform, sha, readFile)
+		if err == nil || !strings.Contains(err.Error(), "read report") {
+			t.Fatalf("error = %v, want read report", err)
+		}
+	})
 	t.Run("noncanonical inventory", func(t *testing.T) {
 		dir := newDir(t)
 		artifactCoverageWriteNoncanonicalInventoryPair(t, dir, artifactCoverageInventory(t, platform, sha))
@@ -1618,18 +1644,12 @@ func TestArtifactCoverageRemoveEmptyMetaFiles(t *testing.T) {
 	})
 	t.Run("removal failure", func(t *testing.T) {
 		dir := t.TempDir()
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 		meta := filepath.Join(dir, "covmeta.empty")
 		if err := os.WriteFile(meta, nil, 0o644); err != nil {
 			t.Fatalf("write empty metadata: %v", err)
 		}
-		if err := os.Chmod(dir, 0o555); err != nil {
-			t.Fatalf("make metadata directory read-only: %v", err)
-		}
-		if err := os.Remove(meta); err == nil {
-			t.Skip("fixture filesystem does not enforce directory write permissions")
-		}
-		_, err := removeEmptyMetaFiles(dir)
+		remove := func(string) error { return errors.New("remove failure") }
+		_, err := removeEmptyMetaFilesWith(dir, remove)
 		if err == nil || !strings.Contains(err.Error(), "remove empty witness meta entry") {
 			t.Fatalf("error = %v, want remove empty witness meta entry", err)
 		}

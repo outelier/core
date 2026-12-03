@@ -3,6 +3,7 @@ package covergate
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1336,44 +1337,31 @@ func TestArtifactCoverageSubprocessStatementHitsRejectsCorruptCoverData(t *testi
 	}
 }
 
-func TestArtifactCoverageSubprocessStatementHitsRejectsUnreadableCoverDirectory(t *testing.T) {
-	goWork := t.TempDir()
-	coverDir := filepath.Join(goWork, "gocoverdir")
-	if err := os.MkdirAll(coverDir, 0o755); err != nil {
-		t.Fatalf("create cover directory: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(coverDir, 0o755) })
-	if err := os.Chmod(coverDir, 0); err != nil {
-		t.Fatalf("make cover directory unreadable: %v", err)
-	}
-	if _, err := os.ReadDir(coverDir); err == nil {
-		t.Skip("filesystem does not enforce directory read permissions")
-	}
+func TestSubprocessStatementHitsRejectsWalkError(t *testing.T) {
+	goWork := filepath.Join(t.TempDir(), "missing")
 	_, err := subprocessStatementHits(goWork, t.TempDir(), SourceSet{}, nil)
-	if err == nil || !strings.Contains(err.Error(), "scan subprocess coverage") {
-		t.Fatalf("error = %v, want scan subprocess coverage", err)
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "scan subprocess coverage") {
+		t.Fatalf("error = %v, want missing work directory", err)
 	}
 }
 
-func TestArtifactCoverageSubprocessStatementHitsRejectsUnreadableWalkEntry(t *testing.T) {
+func TestSubprocessStatementHitsRejectsDirectoryReadError(t *testing.T) {
 	goWork := t.TempDir()
-	blocked := filepath.Join(goWork, "aaa-blocked")
-	if err := os.MkdirAll(blocked, 0o755); err != nil {
-		t.Fatalf("create blocked directory: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
-	if err := os.Chmod(blocked, 0); err != nil {
-		t.Fatalf("make blocked directory unreadable: %v", err)
-	}
-	if _, err := os.ReadDir(blocked); err == nil {
-		t.Skip("filesystem does not enforce directory read permissions")
-	}
-	if err := os.MkdirAll(filepath.Join(goWork, "gocoverdir"), 0o755); err != nil {
+	coverDir := filepath.Join(goWork, "gocoverdir")
+	if err := os.Mkdir(coverDir, 0o755); err != nil {
 		t.Fatalf("create cover directory: %v", err)
 	}
-	_, err := subprocessStatementHits(goWork, t.TempDir(), SourceSet{}, nil)
-	if err == nil || !strings.Contains(err.Error(), "scan subprocess coverage") {
-		t.Fatalf("error = %v, want scan subprocess coverage", err)
+	entries, err := os.ReadDir(goWork)
+	if err != nil {
+		t.Fatalf("read work directory: %v", err)
+	}
+	if err := os.Remove(coverDir); err != nil {
+		t.Fatal(err)
+	}
+	walk := func(_ string, fn fs.WalkDirFunc) error { return fn(coverDir, entries[0], nil) }
+	_, err = subprocessStatementHitsWithWalk(goWork, t.TempDir(), SourceSet{}, nil, walk)
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "scan subprocess coverage") {
+		t.Fatalf("error = %v, want missing coverage directory", err)
 	}
 }
 

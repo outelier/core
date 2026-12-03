@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -389,9 +390,13 @@ func parseWorkDir(output, ownedParent string) (string, error) {
 }
 
 func subprocessStatementHits(goWork, work string, set SourceSet, env []string) (map[string]uint64, error) {
+	return subprocessStatementHitsWithWalk(goWork, work, set, env, filepath.WalkDir)
+}
+
+func subprocessStatementHitsWithWalk(goWork, work string, set SourceSet, env []string, walkDir func(string, fs.WalkDirFunc) error) (map[string]uint64, error) {
 	hits := make(map[string]uint64)
 	index := 0
-	err := filepath.WalkDir(goWork, func(path string, entry os.DirEntry, walkErr error) error {
+	err := walkDir(goWork, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
