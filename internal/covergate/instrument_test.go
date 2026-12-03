@@ -39,8 +39,13 @@ func instrumentFixture(t *testing.T, files map[string]string) (string, *Instrume
 
 func runFixtureGo(t *testing.T, root string, extraEnv []string, args ...string) (string, error) {
 	t.Helper()
+	// Go's overlay lookup uses path spelling; match the physical overlay keys.
+	physicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatalf("resolve fixture module root: %v", err)
+	}
 	cmd := exec.Command("go", args...)
-	cmd.Dir = root
+	cmd.Dir = physicalRoot
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GO111MODULE=on", "GOFLAGS=")
 	cmd.Env = append(cmd.Env, extraEnv...)
 	out, err := cmd.CombinedOutput()
