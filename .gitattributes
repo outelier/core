@@ -1,0 +1,9 @@
+* text=auto
+
+# Coverage digests are computed over the checked-in bytes. Force LF for Go
+# sources so Windows checkouts hash the same as Unix checkouts.
+*.go text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+justfile text eol=lf
+.gitattributes text eol=lf

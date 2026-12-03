@@ -1,0 +1,133 @@
+name: Reusable Go CI
+
+on:
+  workflow_call:
+    inputs:
+      go-version:
+        description: Exact Go toolchain version for the calling repository.
+        required: true
+        type: string
+      core-ref:
+        description: Exact core module tag that pins the covergate CLI.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    name: coverage (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            goos: linux
+            goarch: amd64
+          - runner: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+          - runner: macos-15-intel
+            goos: darwin
+            goarch: amd64
+          - runner: macos-15
+            goos: darwin
+            goarch: arm64
+          - runner: windows-2025
+            goos: windows
+            goarch: amd64
+          - runner: windows-11-arm
+            goos: windows
+            goarch: arm64
+    steps:
+      - name: Checkout consumer
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+      - name: Validate inputs
+        shell: bash
+        env:
+          INPUT_GO_VERSION: ${{ inputs.go-version }}
+          INPUT_CORE_REF: ${{ inputs.core-ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_GO_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "go-version must be an exact Go toolchain version" >&2
+            exit 1
+          fi
+          if [[ ! "$INPUT_CORE_REF" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$ ]]; then
+            echo "core-ref must be an exact SemVer Go module tag" >&2
+            exit 1
+          fi
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ inputs.go-version }}
+          cache: false
+      - name: Set up just
+        uses: extractions/setup-just@v4
+        with:
+          just-version: "1.59.0"
+      - name: Run quality gates
+        env:
+          CORE_COVERGATE_REF: ${{ inputs.core-ref }}
+        run: just check
+      - name: Upload coverage reports
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            coverage/inventory.json
+            coverage/report.json
+          if-no-files-found: error
+          retention-days: 1
+
+  coverage-merge:
+    name: coverage-merge
+    # The matrix job waits for every one of its six expansions.
+    needs: [coverage]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout consumer
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ inputs.go-version }}
+          cache: false
+      - name: Download coverage reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage-reports
+          merge-multiple: false
+      - name: Require successful coverage matrix
+        shell: bash
+        env:
+          MATRIX_RESULT: ${{ needs.coverage.result }}
+          COVERAGE_REPORTS: ${{ runner.temp }}/coverage-reports
+        run: |
+          set -euo pipefail
+          if [ "$MATRIX_RESULT" != "success" ]; then
+            echo "coverage matrix result was $MATRIX_RESULT" >&2
+            exit 1
+          fi
+          for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64 windows-arm64; do
+            test -f "$COVERAGE_REPORTS/coverage-$platform/inventory.json"
+            test -f "$COVERAGE_REPORTS/coverage-$platform/report.json"
+          done
+      - name: Verify six-platform coverage
+        shell: bash
+        env:
+          COVERAGE_REPORTS: ${{ runner.temp }}/coverage-reports
+          INPUT_CORE_REF: ${{ inputs.core-ref }}
+        run: |
+          set -euo pipefail
+          go run github.com/outelier/core/cmd/covergate@"${INPUT_CORE_REF}" merge --reports "$COVERAGE_REPORTS"

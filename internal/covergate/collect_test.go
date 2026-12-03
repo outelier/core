@@ -1,0 +1,1770 @@
+package covergate
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func positiveCollectFixture(t *testing.T) string {
+	t.Helper()
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib/lib.go", `package lib
+
+func Pick(a, b bool) int {
+	if a && b {
+		return 1
+	}
+	return 0
+}
+
+func Edge(flag bool) {
+	if flag {
+	}
+}
+`)
+	writeTestFile(t, root, "lib/excluded.go", `//go:build never
+
+package lib
+
+func Excluded(flag bool) bool { return flag }
+`)
+	writeTestFile(t, root, "lib/lib_test.go", `package lib
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestPick(t *testing.T) {
+	cases := []struct {
+		a, b bool
+		want int
+	}{
+		{true, true, 1},
+		{false, true, 0},
+		{true, false, 0},
+	}
+	for _, tc := range cases {
+		if got := Pick(tc.a, tc.b); got != tc.want {
+			t.Fatalf("Pick(%v, %v) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestEdgeChild(t *testing.T) {
+	if os.Getenv("COVERGATE_FIXTURE_CHILD") == "1" {
+		Edge(true)
+		return
+	}
+	Edge(false)
+	cmd := exec.Command(os.Args[0], "-test.run=TestEdgeChild")
+	cmd.Env = append(os.Environ(), "COVERGATE_FIXTURE_CHILD=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixture child: %v\n%s", err, out)
+	}
+}
+`)
+	writeTestFile(t, root, "cmd/child/main.go", `package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func run(args []string) int {
+	if len(args) > 1 {
+		fmt.Println("ok")
+		return 0
+	}
+	return 2
+}
+
+func main() {
+	os.Exit(run(os.Args))
+}
+`)
+	writeTestFile(t, root, "cmd/child/main_test.go", `package main
+
+	import (
+		"os/exec"
+		"path/filepath"
+		"testing"
+	)
+
+	func TestRun(t *testing.T) {
+		if got := run([]string{"child"}); got != 2 {
+			t.Fatalf("run without argument = %d, want 2", got)
+		}
+		if got := run([]string{"child", "ok"}); got != 0 {
+			t.Fatalf("run with argument = %d, want 0", got)
+		}
+	}
+
+	func TestChildExecutable(t *testing.T) {
+		binary := filepath.Join(t.TempDir(), "child")
+		build := exec.Command("go", "build", "-o", binary, ".")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build child executable: %v\n%s", err, out)
+		}
+		err := exec.Command(binary).Run()
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 2 {
+			t.Fatalf("child executable error = %v, want exit 2", err)
+		}
+	}
+	`)
+	return root
+}
+
+func mustCollect(t *testing.T, root, out string) (InventoryFile, ReportFile) {
+	t.Helper()
+	if err := Collect(Options{Dir: root, Out: out}); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	inv, err := ReadInventory(filepath.Join(out, "inventory.json"))
+	if err != nil {
+		t.Fatalf("ReadInventory: %v", err)
+	}
+	rep, err := ReadReport(filepath.Join(out, "report.json"))
+	if err != nil {
+		t.Fatalf("ReadReport: %v", err)
+	}
+	return inv, rep
+}
+
+func decisionHits(t *testing.T, inv InventoryFile, rep ReportFile, file, edge string) uint64 {
+	t.Helper()
+	for _, outcome := range inv.Decisions {
+		if outcome.File == file && outcome.Edge == edge {
+			return rep.Decisions.Hits[outcome.ID()]
+		}
+	}
+	t.Fatalf("inventory has no %s decision in %s: %v", edge, file, inv.Decisions)
+	return 0
+}
+
+func TestCollectPositiveMultiSourceFixture(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := positiveCollectFixture(t)
+	out := t.TempDir()
+
+	inv, rep := mustCollect(t, root, out)
+	if err := ValidatePair(inv, rep); err != nil {
+		t.Fatalf("ValidatePair: %v", err)
+	}
+	if rep.Platform.GOOS == "" || rep.Platform.GOARCH == "" {
+		t.Fatalf("report has no platform: %+v", rep.Platform)
+	}
+	if inv.Module.Path != "example.com/fixture" {
+		t.Fatalf("module path = %q", inv.Module.Path)
+	}
+	if inv.Provenance.GoVersion == "" {
+		t.Fatal("report has no Go version provenance")
+	}
+	if inv.Provenance.Commit.Mode != "local" || !inv.Provenance.Commit.AllowUncommitted {
+		t.Fatalf("local commit provenance not explicit: %+v", inv.Provenance.Commit)
+	}
+
+	var paths []string
+	for _, source := range inv.Sources {
+		paths = append(paths, source.Path)
+	}
+	want := []string{"cmd/child/main.go", "lib/lib.go"}
+	if strings.Join(paths, ",") != strings.Join(want, ",") {
+		t.Fatalf("inventory sources = %v, want %v", paths, want)
+	}
+	for _, outcome := range inv.Decisions {
+		if outcome.File == "lib/excluded.go" {
+			t.Fatalf("build-excluded source entered the inventory: %+v", outcome)
+		}
+	}
+	if rep.Statements.Covered != rep.Statements.Total || rep.Statements.Total == 0 {
+		t.Fatalf("statement coverage = %d/%d", rep.Statements.Covered, rep.Statements.Total)
+	}
+	if !rep.Statements.Measured || !rep.Decisions.Measured {
+		t.Fatalf("report does not claim real measurements: %+v", rep)
+	}
+	if !rep.Tests.Statement.Ran || !rep.Tests.Decision.Ran || rep.Tests.Decision.Cases == 0 {
+		t.Fatalf("report does not prove tests ran: %+v", rep.Tests)
+	}
+	if rep.Tests.Decision.HitFiles < 2 {
+		t.Fatalf("per-process hit files = %d, want at least parent and self-test child", rep.Tests.Decision.HitFiles)
+	}
+	if decisionHits(t, inv, rep, "lib/lib.go", edgeShortCircuitEvaluated) == 0 ||
+		decisionHits(t, inv, rep, "lib/lib.go", edgeShortCircuitSkipped) == 0 {
+		t.Fatal("report did not record both short-circuit outcomes")
+	}
+	if decisionHits(t, inv, rep, "lib/lib.go", edgeTrue) == 0 ||
+		decisionHits(t, inv, rep, "lib/lib.go", edgeFalse) == 0 {
+		t.Fatal("self-test subprocess outcome was not counted")
+	}
+}
+
+func TestCollectRejectsKnownNegativeShortCircuit(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib.go", `package sample
+
+func Decide(a, b bool) bool {
+	return a && b
+}
+`)
+	writeTestFile(t, root, "lib_test.go", `package sample
+
+import "testing"
+
+func TestSkipsRightOperand(t *testing.T) {
+	if Decide(false, true) {
+		t.Fatal("unexpected result")
+	}
+}
+`)
+	out := t.TempDir()
+	writeTestFile(t, out, "inventory.json", "stale pass\n")
+	writeTestFile(t, out, "report.json", "stale pass\n")
+
+	err := Collect(Options{Dir: root, Out: out})
+	if err == nil {
+		t.Fatal("Collect accepted 100% statements with an untaken && operand")
+	}
+	if !strings.Contains(err.Error(), edgeShortCircuitEvaluated) {
+		t.Fatalf("error does not name the exact missing decision: %v", err)
+	}
+	if strings.Contains(err.Error(), "statement coverage") {
+		t.Fatalf("known-negative fixture failed statements, not the missed decision: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(out, "report.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("stale passing report survived a failed collection: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(out, "inventory.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("stale passing inventory survived a failed collection: %v", statErr)
+	}
+	data, readErr := os.ReadFile(filepath.Join(out, "failure.json"))
+	if readErr != nil {
+		t.Fatalf("failure diagnostic missing: %v", readErr)
+	}
+	if !strings.Contains(string(data), edgeShortCircuitEvaluated) {
+		t.Fatalf("failure diagnostic does not name the missing outcome:\n%s", data)
+	}
+}
+
+func TestCollectValidZeroDecisionSource(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := fixtureModule(t)
+	writeTestFile(t, root, "plain.go", `package sample
+
+func Add(a, b int) int {
+	return a + b
+}
+`)
+	writeTestFile(t, root, "plain_test.go", `package sample
+
+import "testing"
+
+func TestAdd(t *testing.T) {
+	if Add(1, 2) != 3 {
+		t.Fatal("bad sum")
+	}
+}
+`)
+	out := t.TempDir()
+	inv, rep := mustCollect(t, root, out)
+	if inv.Decisions == nil || len(inv.Decisions) != 0 {
+		t.Fatalf("zero-decision inventory = %#v, want a non-nil empty slice", inv.Decisions)
+	}
+	if !rep.Decisions.Measured || len(rep.Decisions.Hits) != 0 {
+		t.Fatalf("zero-decision measurements = %+v", rep.Decisions)
+	}
+	if rep.Tests.Decision.HitFiles != 0 {
+		t.Fatalf("zero-decision source produced hit files: %d", rep.Tests.Decision.HitFiles)
+	}
+	if rep.Statements.Covered != rep.Statements.Total || rep.Statements.Total == 0 {
+		t.Fatalf("statement coverage = %d/%d", rep.Statements.Covered, rep.Statements.Total)
+	}
+}
+
+func TestCollectRejectsTestsThatDidNotRun(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib.go", `package sample
+
+func Decide(flag bool) bool {
+	return flag
+}
+`)
+	out := t.TempDir()
+	err := Collect(Options{Dir: root, Out: out})
+	if err == nil {
+		t.Fatal("Collect accepted a source with no executed tests as a measurement")
+	}
+	if !strings.Contains(err.Error(), "test") {
+		t.Fatalf("error does not explain the missing test run: %v", err)
+	}
+}
+
+func TestCollectDistinguishesMissingDecisionHitFiles(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	files := map[string]string{
+		"and.go": `package sample
+
+func Decide(a, b bool) {
+	_ = a && b
+}
+`,
+		"and_test.go": `package sample
+
+import "testing"
+
+func TestNothing(t *testing.T) {}
+`,
+	}
+	root, inst := instrumentFixture(t, files)
+	set := SourceSet{Module: ModuleInfo{Root: root, GOOS: "test", GOARCH: "test"}}
+	_, _, err := collectDecisions(set, inst, t.TempDir())
+	if err == nil {
+		t.Fatal("collectDecisions accepted an empty decision measurement")
+	}
+	if !strings.Contains(err.Error(), "no per-process decision hit files") {
+		t.Fatalf("error does not distinguish an absent measurement: %v", err)
+	}
+	for _, outcome := range inst.Inventory {
+		if !strings.Contains(err.Error(), outcome.ID()) {
+			t.Fatalf("error does not name exact missing outcome %q: %v", outcome.ID(), err)
+		}
+	}
+}
+
+func TestCollectRejectsMissingAndInvalidInputs(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := positiveCollectFixture(t)
+	if err := Collect(Options{Dir: root}); err == nil {
+		t.Fatal("Collect accepted an empty --out")
+	}
+	outFile := filepath.Join(t.TempDir(), "out")
+	writeTestFile(t, filepath.Dir(outFile), "out", "not a directory")
+	if err := Collect(Options{Dir: root, Out: outFile}); err == nil {
+		t.Fatal("Collect accepted a file as --out")
+	}
+	writeTestFile(t, root, "sub/sub.go", "package sub\n")
+	if err := Collect(Options{Dir: filepath.Join(root, "sub"), Out: t.TempDir()}); err == nil {
+		t.Fatal("Collect ran outside the module root")
+	}
+	if err := Collect(Options{Dir: t.TempDir(), Out: t.TempDir()}); err == nil {
+		t.Fatal("Collect accepted a directory without go.mod")
+	}
+}
+
+func TestCollectRejectsBuildFailure(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := fixtureModule(t)
+	writeTestFile(t, root, "broken.go", "package sample\n\nfunc {\n")
+	if err := Collect(Options{Dir: root, Out: t.TempDir()}); err == nil {
+		t.Fatal("Collect accepted a package that cannot be built")
+	}
+}
+
+func TestCollectIgnoresCoverageAlteringEnvironment(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	t.Setenv("GOFLAGS", "-tags=never -coverpkg=./cmd/child")
+	t.Setenv("GOCOVERDIR", t.TempDir())
+	t.Setenv("CGO_ENABLED", "0")
+	t.Setenv("GOEXPERIMENT", "bogus")
+	t.Setenv("GOENV", "bogus")
+	t.Setenv("GOTOOLCHAIN", "local")
+	t.Setenv("GODEBUG", "x")
+	root := positiveCollectFixture(t)
+	out := t.TempDir()
+	inv, rep := mustCollect(t, root, out)
+	if len(inv.Sources) != 2 {
+		t.Fatalf("GOFLAGS changed the denominator: %v", inv.Sources)
+	}
+	build := rep.Provenance.Build
+	if build.GOFLAGS != "" || build.CGOEnabled != "0" || build.CGOProbeEnabled != "1" || build.GOENV != "off" || build.GOTOOLCHAIN != "auto" || build.GOEXPERIMENT != "" || build.GODEBUG != "" {
+		t.Fatalf("frozen build context not recorded exactly: %+v", build)
+	}
+}
+
+func TestCollectDoesNotRequireCCompiler(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	t.Setenv("CC", filepath.Join(t.TempDir(), "missing-cc"))
+	root := positiveCollectFixture(t)
+	mustCollect(t, root, t.TempDir())
+}
+
+func TestCollectIgnoresExcludedTestdataToolCoverage(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib.go", "package lib\n\nfunc Value() int { return 1 }\n")
+	writeTestFile(t, root, "lib_test.go", `package lib
+
+import (
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestBuildsTestdataTool(t *testing.T) {
+	if Value() != 1 {
+		t.Fatal("bad value")
+	}
+	binary := filepath.Join(t.TempDir(), "tool")
+	if out, err := exec.Command("go", "build", "-o", binary, "./testdata/tool").CombinedOutput(); err != nil {
+		t.Fatalf("build testdata tool: %v\n%s", err, out)
+	}
+	if err := exec.Command(binary, "ok").Run(); err != nil {
+		t.Fatalf("run testdata tool: %v", err)
+	}
+}
+`)
+	writeTestFile(t, root, "testdata/tool/main.go", `package main
+
+import "os"
+
+func main() {
+	if len(os.Args) > 1 {
+		os.Exit(0)
+	}
+	os.Exit(2)
+}
+`)
+	inv, rep := mustCollect(t, root, t.TempDir())
+	if len(inv.Sources) != 1 || inv.Sources[0].Path != "lib.go" {
+		t.Fatalf("excluded testdata tool entered the denominator: %v", inv.Sources)
+	}
+	for _, block := range inv.Statements {
+		if strings.HasPrefix(block.File, "testdata/") {
+			t.Fatalf("excluded testdata statement entered the denominator: %+v", block)
+		}
+	}
+	if rep.Statements.Covered != rep.Statements.Total {
+		t.Fatalf("target statement coverage = %d/%d", rep.Statements.Covered, rep.Statements.Total)
+	}
+}
+
+func TestCollectRequiresHitsFromScrubbedChild(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	files := map[string]string{
+		"main.go": `package main
+
+import "os"
+
+func main() {
+	if len(os.Args) > 1 {
+		os.Exit(0)
+	}
+	os.Exit(2)
+}
+`,
+		"main_test.go": `package main
+
+import (
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestScrubbedChild(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "child")
+	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build child: %v\n%s", err, out)
+	}
+	cmd := exec.Command(binary, "ok")
+	cmd.Env = []string{}
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("child with scrubbed env and argument: %v", err)
+	}
+	cmd = exec.Command(binary)
+	cmd.Env = []string{}
+	err := cmd.Run()
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 2 {
+		t.Fatalf("child with scrubbed env and no argument = %v, want exit 2", err)
+	}
+}
+`,
+	}
+	root, inst := instrumentFixture(t, files)
+	set := SourceSet{Module: ModuleInfo{Root: root, GOOS: "test", GOARCH: "test"}}
+	_, _, err := collectDecisions(set, inst, t.TempDir())
+	if err == nil {
+		t.Fatal("collectDecisions silently accepted a scrubbed child with no hits")
+	}
+	for _, outcome := range inst.Inventory {
+		if !strings.Contains(err.Error(), outcome.ID()) {
+			t.Fatalf("error does not name missing scrubbed-child outcome %q: %v", outcome.ID(), err)
+		}
+	}
+}
+
+func TestResolvedEnvironmentCarriesGOENVModulePolicy(t *testing.T) {
+	root := fixtureModule(t)
+	envFile := filepath.Join(t.TempDir(), "goenv")
+	gopath := filepath.Join(t.TempDir(), "gopath")
+	modcache := filepath.Join(t.TempDir(), "modcache")
+	gocache := filepath.Join(t.TempDir(), "gocache")
+	writeTestFile(t, filepath.Dir(envFile), filepath.Base(envFile), "GOPROXY=file:///tmp/file-proxy\nGOPRIVATE=example.com/private\nGONOPROXY=example.com/noproxy\nGONOSUMDB=example.com/nosum\nGOSUMDB=off\nGOVCS=*:all\nGOINSECURE=example.com/insecure\nGOPATH="+gopath+"\nGOMODCACHE="+modcache+"\nGOCACHE="+gocache+"\nGOAUTH=netrc\n")
+	base := withoutEnvironment(os.Environ(), "GOENV", "GOPROXY", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOSUMDB", "GOVCS", "GOINSECURE", "GOPATH", "GOMODCACHE", "GOCACHE", "GOAUTH")
+	base = setEnvironment(base, "GOENV", envFile)
+	env, _, err := resolvedEnvironment(root, base)
+	if err != nil {
+		t.Fatalf("resolvedEnvironment: %v", err)
+	}
+	want := map[string]string{
+		"GOPROXY":    "file:///tmp/file-proxy",
+		"GOPRIVATE":  "example.com/private",
+		"GONOPROXY":  "example.com/noproxy",
+		"GONOSUMDB":  "example.com/nosum",
+		"GOSUMDB":    "off",
+		"GOVCS":      "*:all",
+		"GOINSECURE": "example.com/insecure",
+		"GOPATH":     gopath,
+		"GOMODCACHE": modcache,
+		"GOCACHE":    gocache,
+		"GOAUTH":     "netrc",
+	}
+	for name, value := range want {
+		if got := environmentValue(env, name); got != value {
+			t.Fatalf("%s = %q, want file-only value %q", name, got, value)
+		}
+	}
+
+	overridden := setEnvironment(base, "GOPROXY", "file:///tmp/process-proxy")
+	overridden = setEnvironment(overridden, "GOCACHE", filepath.Join(t.TempDir(), "process-gocache"))
+	env, _, err = resolvedEnvironment(root, overridden)
+	if err != nil {
+		t.Fatalf("resolvedEnvironment override: %v", err)
+	}
+	if got := environmentValue(env, "GOPROXY"); got != "file:///tmp/process-proxy" {
+		t.Fatalf("process GOPROXY override = %q", got)
+	}
+	if got := environmentValue(env, "GOCACHE"); got == gocache {
+		t.Fatalf("process GOCACHE override lost: %q", got)
+	}
+	if got := environmentValue(env, "GOPRIVATE"); got != "example.com/private" {
+		t.Fatalf("GOENV GOPRIVATE lost after process override: %q", got)
+	}
+}
+
+func TestCollectDoesNotSerializeModulePolicyValues(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	envFile := filepath.Join(t.TempDir(), "goenv")
+	secret := "https://user:secret@example.invalid/proxy"
+	writeTestFile(t, filepath.Dir(envFile), filepath.Base(envFile), "GOPROXY="+secret+"\nGOPRIVATE=example.com/private\nGOSUMDB=off\n")
+	t.Setenv("GOENV", envFile)
+	root := positiveCollectFixture(t)
+	out := t.TempDir()
+	mustCollect(t, root, out)
+	for _, name := range []string{"inventory.json", "report.json"} {
+		data, err := os.ReadFile(filepath.Join(out, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if strings.Contains(string(data), secret) || strings.Contains(string(data), "secret") {
+			t.Fatalf("%s serialized module-fetch policy values:\n%s", name, data)
+		}
+	}
+}
+
+func withoutEnvironment(env []string, names ...string) []string {
+	drop := make(map[string]bool, len(names))
+	for _, name := range names {
+		drop[name] = true
+	}
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		name := entry
+		if index := strings.IndexByte(entry, '='); index >= 0 {
+			name = entry[:index]
+		}
+		if !drop[name] {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func environmentValue(env []string, name string) string {
+	prefix := name + "="
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			return strings.TrimPrefix(entry, prefix)
+		}
+	}
+	return ""
+}
+
+func TestCollectRejectsActiveCgoWithInheritedCgoDisabled(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	t.Setenv("CGO_ENABLED", "0")
+	root := fixtureModule(t)
+	writeTestFile(t, root, "cgo.go", "package sample\n\n/* int x; */\nimport \"C\"\n\nfunc F() { _ = C.x }\n")
+	writeTestFile(t, root, "cgo_test.go", "package sample\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { F() }\n")
+	err := Collect(Options{Dir: root, Out: t.TempDir()})
+	if err == nil {
+		t.Fatal("Collect accepted active cgo hidden by inherited CGO_ENABLED=0")
+	}
+	if !strings.Contains(err.Error(), "cgo") {
+		t.Fatalf("error does not explain cgo rejection: %v", err)
+	}
+}
+
+func TestCollectInstrumentsChildExecutableDecisions(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := fixtureModule(t)
+	writeTestFile(t, root, "main.go", `package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	if len(os.Args) > 1 {
+		fmt.Println("ok")
+		os.Exit(0)
+	}
+	os.Exit(2)
+}
+`)
+	writeTestFile(t, root, "main_test.go", `package main
+
+import (
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestChildExecutable(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "child")
+	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build child: %v\n%s", err, out)
+	}
+	if err := exec.Command(binary, "ok").Run(); err != nil {
+		t.Fatalf("child with argument: %v", err)
+	}
+	err := exec.Command(binary).Run()
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 2 {
+		t.Fatalf("child without argument = %v, want exit 2", err)
+	}
+}
+`)
+	inv, rep := mustCollect(t, root, t.TempDir())
+	if decisionHits(t, inv, rep, "main.go", edgeTrue) == 0 || decisionHits(t, inv, rep, "main.go", edgeFalse) == 0 {
+		t.Fatal("child executable main decisions were not measured; main is never called in-process")
+	}
+}
+
+func TestOverlayGoFlagsQuotesWhitespace(t *testing.T) {
+	if got, err := overlayGoFlags("/tmp/plain/overlay.json"); err != nil || got != "-overlay=/tmp/plain/overlay.json" {
+		t.Fatalf("plain overlay flags = %q, %v", got, err)
+	}
+	if got, err := overlayGoFlags("/tmp/with space/overlay.json"); err != nil || got != "'-overlay=/tmp/with space/overlay.json'" {
+		t.Fatalf("space overlay flags = %q, %v", got, err)
+	}
+	if got, err := overlayGoFlags("/tmp/with'single/overlay.json"); err != nil || got != "\"-overlay=/tmp/with'single/overlay.json\"" {
+		t.Fatalf("single-quote overlay flags = %q, %v", got, err)
+	}
+	if _, err := overlayGoFlags(`/tmp/with'single"double/overlay.json`); err == nil {
+		t.Fatal("overlay flags accepted a path containing both quote styles")
+	}
+
+	root := fixtureModule(t)
+	writeTestFile(t, root, "main.go", "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"original\") }\n")
+	writeTestFile(t, root, "overlay/main.go", "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"replaced\") }\n")
+	overlayDir := filepath.Join(t.TempDir(), "overlay dir")
+	if err := os.MkdirAll(overlayDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	overlayPath := filepath.Join(overlayDir, "overlay.json")
+	original := filepath.Join(root, "main.go")
+	replacement := filepath.Join(root, "overlay", "main.go")
+	data, err := json.Marshal(map[string]any{"Replace": map[string]string{original: replacement}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overlayPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	flags, err := overlayGoFlags(overlayPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := runGo(root, setEnvironment(frozenEnvironment(nil), "GOFLAGS", flags), "run", ".")
+	if err != nil {
+		t.Fatalf("go run with quoted overlay GOFLAGS: %v", err)
+	}
+	if !strings.Contains(out, "replaced") {
+		t.Fatalf("quoted GOFLAGS overlay was not applied: %q", out)
+	}
+}
+
+func TestParseWorkDirRequiresOwnedParent(t *testing.T) {
+	owned := t.TempDir()
+	inside := filepath.Join(owned, "go-build1")
+	if err := os.MkdirAll(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := parseWorkDir("WORK="+inside, owned); err != nil || got != inside {
+		t.Fatalf("parseWorkDir owned path = %q, %v", got, err)
+	}
+	outside := t.TempDir()
+	if _, err := parseWorkDir("WORK="+outside, owned); err == nil {
+		t.Fatal("parseWorkDir accepted a work directory outside the owned parent")
+	}
+}
+
+func TestCollectStatementsCleansOwnedGOTMPDIROnFailure(t *testing.T) {
+	root := fixtureModule(t)
+	writeTestFile(t, root, "plain.go", "package sample\n\nfunc F() {}\n")
+	writeTestFile(t, root, "plain_test.go", "package sample\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { t.Fatal(\"forced failure\") }\n")
+	work := t.TempDir()
+	set := SourceSet{Module: ModuleInfo{Root: root}}
+	if _, _, _, err := collectStatements(set, work); err == nil {
+		t.Fatal("collectStatements accepted a failing test run")
+	}
+	if _, err := os.Stat(filepath.Join(work, "gotmp-statement")); !os.IsNotExist(err) {
+		t.Fatalf("owned GOTMPDIR survived a failing statement run: %v", err)
+	}
+}
+
+func TestCollectUsesFreshHitDirectory(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := positiveCollectFixture(t)
+	inheritedPath := filepath.Join(t.TempDir(), "inherited-hits")
+	t.Setenv(HitsEnvVar, inheritedPath)
+	staleDir := t.TempDir()
+	sentinel := writeTestFile(t, staleDir, "sentinel", "untouched")
+	t.Setenv(HitsDirEnvVar, staleDir)
+
+	out := t.TempDir()
+	_, rep := mustCollect(t, root, out)
+	if _, err := os.Stat(inheritedPath); !os.IsNotExist(err) {
+		t.Fatalf("collector honored inherited %s: %v", HitsEnvVar, err)
+	}
+	data, err := os.ReadFile(sentinel)
+	if err != nil {
+		t.Fatalf("read sentinel: %v", err)
+	}
+	if string(data) != "untouched" {
+		t.Fatalf("collector wrote into inherited hit directory: %q", data)
+	}
+	if rep.Tests.Decision.HitFiles < 2 {
+		t.Fatalf("fresh per-process hit directory was not used: %d files", rep.Tests.Decision.HitFiles)
+	}
+}
+
+func TestCollectInventoryIsIndependentOfHits(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := positiveCollectFixture(t)
+	firstOut := t.TempDir()
+	firstInv, firstRep := mustCollect(t, root, firstOut)
+	firstBytes, err := os.ReadFile(filepath.Join(firstOut, "inventory.json"))
+	if err != nil {
+		t.Fatalf("read first inventory: %v", err)
+	}
+	firstHits := decisionHits(t, firstInv, firstRep, "lib/lib.go", edgeShortCircuitSkipped)
+
+	writeTestFile(t, root, "lib/lib_test.go", `package lib
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestPick(t *testing.T) {
+	_ = Pick(false, true)
+	_ = Pick(false, true)
+	_ = Pick(true, true)
+	_ = Pick(true, false)
+}
+
+func TestEdgeChild(t *testing.T) {
+	if os.Getenv("COVERGATE_FIXTURE_CHILD") == "1" {
+		Edge(true)
+		return
+	}
+	Edge(false)
+	cmd := exec.Command(os.Args[0], "-test.run=TestEdgeChild")
+	cmd.Env = append(os.Environ(), "COVERGATE_FIXTURE_CHILD=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixture child: %v\n%s", err, out)
+	}
+}
+`)
+	secondOut := t.TempDir()
+	_, secondRep := mustCollect(t, root, secondOut)
+	secondBytes, err := os.ReadFile(filepath.Join(secondOut, "inventory.json"))
+	if err != nil {
+		t.Fatalf("read second inventory: %v", err)
+	}
+	if string(firstBytes) != string(secondBytes) {
+		t.Fatalf("inventory changed with hit data\nfirst:\n%s\nsecond:\n%s", firstBytes, secondBytes)
+	}
+	secondInv, err := ReadInventory(filepath.Join(secondOut, "inventory.json"))
+	if err != nil {
+		t.Fatalf("read second inventory: %v", err)
+	}
+	secondHits := decisionHits(t, secondInv, secondRep, "lib/lib.go", edgeShortCircuitSkipped)
+	if firstHits == secondHits {
+		t.Fatalf("decision hits did not change (%d); collector may be freezing hit data", firstHits)
+	}
+}
+
+func cliCoverageDigest(t *testing.T, path string) string {
+	t.Helper()
+	digest, err := fileDigest(path)
+	if err != nil {
+		t.Fatalf("fileDigest(%s): %v", path, err)
+	}
+	return digest
+}
+
+func TestParseWorkDirRejectsUnusableRecords(t *testing.T) {
+	owned := t.TempDir()
+	inside := filepath.Join(owned, "go-build")
+	if err := os.MkdirAll(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	workFile := writeTestFile(t, owned, "work-file", "not a directory")
+	outside := t.TempDir()
+	oversized := strings.Repeat("x", 4*1024*1024+1)
+
+	tests := []struct {
+		name   string
+		output string
+		parent string
+		want   string
+	}{
+		{name: "missing work record", output: "no work here", parent: owned, want: "did not report"},
+		{name: "malformed event", output: "{not json", parent: owned, want: "decode go test work event"},
+		{name: "oversized record", output: oversized, parent: owned, want: "token too long"},
+		{name: "missing owned parent", output: "WORK=" + inside, parent: filepath.Join(owned, "missing"), want: "resolve owned GOTMPDIR"},
+		{name: "missing work directory", output: "WORK=" + filepath.Join(owned, "absent"), parent: owned, want: "resolve go test work directory"},
+		{name: "work path is not a directory", output: "WORK=" + workFile, parent: owned, want: "is unavailable"},
+		{name: "outside owned parent", output: "WORK=" + outside, parent: owned, want: "outside owned GOTMPDIR"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			work, err := parseWorkDir(tt.output, tt.parent)
+			if err == nil {
+				t.Fatalf("parseWorkDir accepted %q and returned %q", tt.output, work)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want substring %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseTestExecutionRecords(t *testing.T) {
+	oversized := strings.Repeat("x", 4*1024*1024+1)
+	tests := []struct {
+		name     string
+		output   string
+		ran      bool
+		cases    int
+		packages []string
+		wantErr  string
+	}{
+		{name: "empty", output: ""},
+		{name: "noise ignored", output: "plain text\nnot an event\n"},
+		{name: "package event without test", output: `{"Action":"run","Package":"example.com/p"}`, packages: []string{"example.com/p"}},
+		{name: "package pass without test", output: `{"Action":"pass","Package":"example.com/p"}`, packages: []string{"example.com/p"}},
+		{name: "test pass", output: `{"Action":"pass","Package":"example.com/p","Test":"TestA"}`, ran: true, cases: 1, packages: []string{"example.com/p"}},
+		{name: "duplicate test pass", output: "{\"Action\":\"pass\",\"Package\":\"example.com/p\",\"Test\":\"TestA\"}\n{\"Action\":\"pass\",\"Package\":\"example.com/p\",\"Test\":\"TestA\"}", ran: true, cases: 1, packages: []string{"example.com/p"}},
+		{name: "packages sorted", output: "{\"Action\":\"pass\",\"Package\":\"example.com/b\",\"Test\":\"TestB\"}\n{\"Action\":\"pass\",\"Package\":\"example.com/a\",\"Test\":\"TestA\"}", ran: true, cases: 2, packages: []string{"example.com/a", "example.com/b"}},
+		{name: "malformed event", output: "{not json", wantErr: "decode go test event"},
+		{name: "oversized record", output: oversized, wantErr: "token too long"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			execution, err := parseTestExecution(tt.output)
+			if tt.wantErr != "" {
+				if err == nil {
+					t.Fatalf("parseTestExecution accepted malformed output: %+v", execution)
+				}
+				if !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want substring %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseTestExecution: %v", err)
+			}
+			if execution.Ran != tt.ran || execution.Cases != tt.cases {
+				t.Fatalf("execution = %+v, want ran=%v cases=%d", execution, tt.ran, tt.cases)
+			}
+			if strings.Join(execution.Packages, ",") != strings.Join(tt.packages, ",") {
+				t.Fatalf("packages = %v, want %v", execution.Packages, tt.packages)
+			}
+		})
+	}
+}
+
+func TestVerifySourceDigestsDetectsChanges(t *testing.T) {
+	root := t.TempDir()
+	path := writeTestFile(t, root, "lib.go", "package lib\n")
+	digest := cliCoverageDigest(t, path)
+	tests := []struct {
+		name    string
+		sources []SourceFile
+		wantErr string
+	}{
+		{name: "unchanged", sources: []SourceFile{{Path: "lib.go", Digest: digest}}},
+		{name: "changed", sources: []SourceFile{{Path: "lib.go", Digest: "sha256:deadbeef"}}, wantErr: "changed during collection"},
+		{name: "removed", sources: []SourceFile{{Path: "gone.go", Digest: digest}}, wantErr: "re-digest"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := verifySourceDigests(SourceSet{Module: ModuleInfo{Root: root}, Sources: tt.sources})
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("verifySourceDigests: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("verifySourceDigests accepted a changed source set")
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want substring %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestHitFilesRejectsNonRegularEntries(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, dir, "b.hits", "b")
+	writeTestFile(t, dir, "a.hits", "a")
+	files, err := hitFiles(dir)
+	if err != nil {
+		t.Fatalf("hitFiles: %v", err)
+	}
+	want := []string{filepath.Join(dir, "a.hits"), filepath.Join(dir, "b.hits")}
+	if strings.Join(files, ",") != strings.Join(want, ",") {
+		t.Fatalf("hitFiles = %v, want %v", files, want)
+	}
+
+	if _, err := hitFiles(filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("hitFiles accepted a missing directory")
+	} else if !strings.Contains(err.Error(), "read hit directory") {
+		t.Fatalf("missing directory error = %v", err)
+	}
+
+	nested := t.TempDir()
+	writeTestFile(t, nested, "unexpected/entry", "x")
+	if _, err := hitFiles(nested); err == nil {
+		t.Fatal("hitFiles accepted a directory entry")
+	} else if !strings.Contains(err.Error(), "unexpected directory") {
+		t.Fatalf("directory entry error = %v", err)
+	}
+}
+
+func TestPrepareOutputManagesArtifacts(t *testing.T) {
+	t.Run("blank", func(t *testing.T) {
+		if _, err := prepareOutput(" \t "); err == nil {
+			t.Fatal("prepareOutput accepted a blank --out")
+		} else if !strings.Contains(err.Error(), "requires --out") {
+			t.Fatalf("blank error = %v", err)
+		}
+	})
+
+	t.Run("existing file", func(t *testing.T) {
+		file := writeTestFile(t, t.TempDir(), "out", "not a directory")
+		if _, err := prepareOutput(file); err == nil {
+			t.Fatal("prepareOutput accepted a file as --out")
+		} else if !strings.Contains(err.Error(), "not a directory") {
+			t.Fatalf("file error = %v", err)
+		}
+	})
+
+	t.Run("parent is a file", func(t *testing.T) {
+		file := writeTestFile(t, t.TempDir(), "parent", "not a directory")
+		if _, err := prepareOutput(filepath.Join(file, "child")); err == nil {
+			t.Fatal("prepareOutput accepted a path below a regular file")
+		} else if !strings.Contains(err.Error(), "stat --out") {
+			t.Fatalf("parent file error = %v", err)
+		}
+	})
+
+	t.Run("fresh nested directory", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "nested", "coverage")
+		abs, err := prepareOutput(out)
+		if err != nil {
+			t.Fatalf("prepareOutput: %v", err)
+		}
+		if abs != out {
+			t.Fatalf("prepareOutput = %q, want %q", abs, out)
+		}
+		info, err := os.Stat(abs)
+		if err != nil || !info.IsDir() {
+			t.Fatalf("fresh --out directory missing: %v, %v", info, err)
+		}
+		cliCoverageRequireAbsent(t, abs, "inventory.json", "report.json", "failure.json")
+	})
+
+	t.Run("stale artifacts removed", func(t *testing.T) {
+		out := t.TempDir()
+		writeTestFile(t, out, "inventory.json", "stale pass")
+		writeTestFile(t, out, "report.json", "stale pass")
+		writeTestFile(t, out, "failure.json", "stale failure")
+		if _, err := prepareOutput(out); err != nil {
+			t.Fatalf("prepareOutput: %v", err)
+		}
+		cliCoverageRequireAbsent(t, out, "inventory.json", "report.json", "failure.json")
+	})
+
+	t.Run("unremovable inventory", func(t *testing.T) {
+		out := t.TempDir()
+		writeTestFile(t, out, "inventory.json/child", "x")
+		if _, err := prepareOutput(out); err == nil {
+			t.Fatal("prepareOutput accepted an unremovable inventory.json")
+		} else if !strings.Contains(err.Error(), "remove stale inventory.json") {
+			t.Fatalf("inventory error = %v", err)
+		}
+	})
+
+	t.Run("unremovable report", func(t *testing.T) {
+		out := t.TempDir()
+		writeTestFile(t, out, "report.json/child", "x")
+		if _, err := prepareOutput(out); err == nil {
+			t.Fatal("prepareOutput accepted an unremovable report.json")
+		} else if !strings.Contains(err.Error(), "remove stale report.json") {
+			t.Fatalf("report error = %v", err)
+		}
+	})
+
+	t.Run("unremovable failure", func(t *testing.T) {
+		out := t.TempDir()
+		writeTestFile(t, out, "failure.json/child", "x")
+		if _, err := prepareOutput(out); err == nil {
+			t.Fatal("prepareOutput accepted an unremovable failure.json")
+		} else if !strings.Contains(err.Error(), "remove stale failure.json") {
+			t.Fatalf("failure error = %v", err)
+		}
+	})
+}
+
+func cliCoverageRequireAbsent(t *testing.T, dir string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s survived: %v", name, err)
+		}
+	}
+}
+
+func cliCoverageGitEnvironment(t *testing.T) []string {
+	t.Helper()
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(config, nil, 0o600); err != nil {
+		t.Fatalf("write isolated git config: %v", err)
+	}
+	drop := func(name string) bool {
+		switch name {
+		case "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT", "GIT_TERMINAL_PROMPT":
+			return true
+		}
+		return strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_")
+	}
+	base := os.Environ()
+	out := make([]string, 0, len(base)+3)
+	for _, entry := range base {
+		name := entry
+		if index := strings.IndexByte(entry, '='); index >= 0 {
+			name = entry[:index]
+		}
+		if drop(name) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out,
+		"GIT_CONFIG_GLOBAL="+config,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+	)
+}
+
+func cliCoverageGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = cliCoverageGitEnvironment(t)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+func cliCoverageInitRepo(t *testing.T, dir string) string {
+	t.Helper()
+	hooks := t.TempDir()
+	cliCoverageGit(t, dir, "init", "-q")
+	for _, setting := range [][2]string{
+		{"user.email", "coverage@example.invalid"},
+		{"user.name", "Coverage"},
+		{"commit.gpgsign", "false"},
+		{"tag.gpgsign", "false"},
+		{"core.autocrlf", "false"},
+		{"core.fsmonitor", "false"},
+		{"core.hooksPath", hooks},
+	} {
+		cliCoverageGit(t, dir, "config", setting[0], setting[1])
+	}
+	cliCoverageGit(t, dir, "add", ".")
+	cliCoverageGit(t, dir, "commit", "-q", "-m", "fixture")
+	return strings.TrimSpace(cliCoverageGit(t, dir, "rev-parse", "HEAD"))
+}
+
+func TestCollectCommitProvenance(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not available")
+	}
+	globalConfig := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(globalConfig, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
+	t.Setenv("GIT_TERMINAL_PROMPT", "0")
+
+	root := t.TempDir()
+	writeTestFile(t, root, "lib.go", "package lib\n")
+	sha := cliCoverageInitRepo(t, root)
+
+	t.Run("local", func(t *testing.T) {
+		t.Setenv("GITHUB_SHA", "")
+		commit, err := collectCommit(root)
+		if err != nil {
+			t.Fatalf("collectCommit: %v", err)
+		}
+		if commit.Mode != "local" || !commit.AllowUncommitted || commit.Actual != sha {
+			t.Fatalf("local provenance = %+v", commit)
+		}
+	})
+
+	t.Run("clean ci", func(t *testing.T) {
+		t.Setenv("GITHUB_SHA", sha)
+		commit, err := collectCommit(root)
+		if err != nil {
+			t.Fatalf("collectCommit: %v", err)
+		}
+		if commit.Mode != "ci" || commit.Actual != sha || commit.Dirty {
+			t.Fatalf("clean ci provenance = %+v", commit)
+		}
+	})
+
+	t.Run("mismatch", func(t *testing.T) {
+		t.Setenv("GITHUB_SHA", strings.Repeat("b", 40))
+		if _, err := collectCommit(root); err == nil {
+			t.Fatal("collectCommit accepted a GITHUB_SHA that is not HEAD")
+		} else if !strings.Contains(err.Error(), "does not match") {
+			t.Fatalf("mismatch error = %v", err)
+		}
+	})
+
+	t.Run("unavailable checkout", func(t *testing.T) {
+		enclosing := t.TempDir()
+		writeTestFile(t, enclosing, "seed.txt", "seed\n")
+		cliCoverageInitRepo(t, enclosing)
+		nested := filepath.Join(enclosing, "nested")
+		if err := os.MkdirAll(nested, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GIT_CEILING_DIRECTORIES", enclosing)
+		t.Setenv("GITHUB_SHA", sha)
+		if _, err := collectCommit(nested); err == nil {
+			t.Fatal("collectCommit accepted a checkout discovered above the ceiling")
+		} else if !strings.Contains(err.Error(), "unavailable") {
+			t.Fatalf("unavailable checkout error = %v", err)
+		}
+	})
+
+	t.Run("dirty", func(t *testing.T) {
+		writeTestFile(t, root, "lib.go", "package lib\n\nvar Dirty = true\n")
+		t.Setenv("GITHUB_SHA", sha)
+		if _, err := collectCommit(root); err == nil {
+			t.Fatal("collectCommit accepted a dirty CI checkout")
+		} else if !strings.Contains(err.Error(), "dirty") {
+			t.Fatalf("dirty error = %v", err)
+		}
+	})
+}
+
+func TestCliCoverageGitIgnoresHostConfig(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not available")
+	}
+	hostile := filepath.Join(t.TempDir(), "gitconfig")
+	contents := "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = covergate-missing-gpg\n"
+	if err := os.WriteFile(hostile, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", hostile)
+	root := t.TempDir()
+	writeTestFile(t, root, "seed.txt", "seed\n")
+	cliCoverageInitRepo(t, root)
+}
+
+func TestCollectStatementsRejectsUnusableWorkDirectory(t *testing.T) {
+	work := writeTestFile(t, t.TempDir(), "work", "not a directory")
+	if _, _, _, err := collectStatements(SourceSet{}, work); err == nil {
+		t.Fatal("collectStatements accepted a work file")
+	} else if !strings.Contains(err.Error(), "GOTMPDIR") {
+		t.Fatalf("work file error = %v", err)
+	}
+}
+
+func TestCollectDecisionsRejectsUnusableWorkDirectory(t *testing.T) {
+	workFile := writeTestFile(t, t.TempDir(), "work", "not a directory")
+	if _, _, err := collectDecisions(SourceSet{}, nil, workFile); err == nil {
+		t.Fatal("collectDecisions accepted a work file")
+	} else if !strings.Contains(err.Error(), "hit directory") {
+		t.Fatalf("work file error = %v", err)
+	}
+
+	work := t.TempDir()
+	writeTestFile(t, work, "gotmp-decision", "not a directory")
+	if _, _, err := collectDecisions(SourceSet{}, nil, work); err == nil {
+		t.Fatal("collectDecisions accepted a blocked decision GOTMPDIR")
+	} else if !strings.Contains(err.Error(), "decision GOTMPDIR") {
+		t.Fatalf("blocked GOTMPDIR error = %v", err)
+	}
+
+	instrumented := &Instrumented{OverlayPath: `overlay"with'quotes.json`}
+	if _, _, err := collectDecisions(SourceSet{}, instrumented, t.TempDir()); err == nil {
+		t.Fatal("collectDecisions accepted an unquotable overlay path")
+	} else if !strings.Contains(err.Error(), "both quote styles") {
+		t.Fatalf("overlay error = %v", err)
+	}
+}
+
+func TestSubprocessStatementHitsIgnoresEmptyCoverDirs(t *testing.T) {
+	goWork := t.TempDir()
+	writeTestFile(t, goWork, "gocoverdir", "not a directory")
+	if err := os.MkdirAll(filepath.Join(goWork, "nested", "gocoverdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := subprocessStatementHits(goWork, t.TempDir(), SourceSet{}, nil)
+	if err != nil {
+		t.Fatalf("subprocessStatementHits: %v", err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("empty cover directories produced hits: %v", hits)
+	}
+}
+
+func TestDirectoryEmptyRejectsMissingDirectory(t *testing.T) {
+	if _, err := directoryEmpty(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("directoryEmpty accepted a missing directory")
+	}
+}
+
+func TestCollectRejectsCIMismatch(t *testing.T) {
+	t.Setenv("GITHUB_SHA", strings.Repeat("a", 40))
+	root := fixtureModule(t)
+	writeTestFile(t, root, "plain.go", "package sample\n\nfunc F() {}\n")
+	writeTestFile(t, root, "plain_test.go", "package sample\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { F() }\n")
+	out := t.TempDir()
+	err := Collect(Options{Dir: root, Out: out})
+	if err == nil {
+		t.Fatal("Collect accepted a CI commit that is not the actual checkout")
+	}
+	if !strings.Contains(err.Error(), "GITHUB_SHA") && !strings.Contains(err.Error(), "commit") {
+		t.Fatalf("error does not explain commit provenance: %v", err)
+	}
+}
+
+func TestArtifactCoverageSubprocessStatementHitsRejectsCorruptCoverData(t *testing.T) {
+	goWork := t.TempDir()
+	coverDir := filepath.Join(goWork, "gocoverdir")
+	if err := os.MkdirAll(coverDir, 0o755); err != nil {
+		t.Fatalf("create cover directory: %v", err)
+	}
+	// covdata textfmt treats a covmeta.* file as compiler metadata; an invalid
+	// one makes the conversion fail instead of silently producing no profile.
+	if err := os.WriteFile(filepath.Join(coverDir, "covmeta.junk"), []byte("not coverage metadata"), 0o644); err != nil {
+		t.Fatalf("write corrupt metadata: %v", err)
+	}
+	_, err := subprocessStatementHits(goWork, t.TempDir(), SourceSet{Module: ModuleInfo{Root: t.TempDir()}}, nil)
+	if err == nil {
+		t.Fatal("subprocessStatementHits accepted corrupt covdata")
+	}
+	// Require the wrapper and the actual covdata decoder failure for this file,
+	// so a different process failure (for example a missing go tool) cannot
+	// satisfy the assertion.
+	for _, want := range []string{"convert subprocess coverage", "decoding meta-file", "covmeta.junk"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %v, want substring %q", err, want)
+		}
+	}
+}
+
+func TestArtifactCoverageSubprocessStatementHitsRejectsUnreadableCoverDirectory(t *testing.T) {
+	goWork := t.TempDir()
+	coverDir := filepath.Join(goWork, "gocoverdir")
+	if err := os.MkdirAll(coverDir, 0o755); err != nil {
+		t.Fatalf("create cover directory: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(coverDir, 0o755) })
+	if err := os.Chmod(coverDir, 0); err != nil {
+		t.Fatalf("make cover directory unreadable: %v", err)
+	}
+	if _, err := os.ReadDir(coverDir); err == nil {
+		t.Skip("filesystem does not enforce directory read permissions")
+	}
+	_, err := subprocessStatementHits(goWork, t.TempDir(), SourceSet{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "scan subprocess coverage") {
+		t.Fatalf("error = %v, want scan subprocess coverage", err)
+	}
+}
+
+func TestArtifactCoverageSubprocessStatementHitsRejectsUnreadableWalkEntry(t *testing.T) {
+	goWork := t.TempDir()
+	blocked := filepath.Join(goWork, "aaa-blocked")
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatalf("create blocked directory: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
+	if err := os.Chmod(blocked, 0); err != nil {
+		t.Fatalf("make blocked directory unreadable: %v", err)
+	}
+	if _, err := os.ReadDir(blocked); err == nil {
+		t.Skip("filesystem does not enforce directory read permissions")
+	}
+	if err := os.MkdirAll(filepath.Join(goWork, "gocoverdir"), 0o755); err != nil {
+		t.Fatalf("create cover directory: %v", err)
+	}
+	_, err := subprocessStatementHits(goWork, t.TempDir(), SourceSet{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "scan subprocess coverage") {
+		t.Fatalf("error = %v, want scan subprocess coverage", err)
+	}
+}
+
+func TestCollectRejectsUncoveredStatements(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib.go", "package sample\n\nfunc Used() {}\n\nfunc Unused() { println(\"unused\") }\n")
+	writeTestFile(t, root, "lib_test.go", "package sample\n\nimport \"testing\"\n\nfunc TestUsed(t *testing.T) { Used() }\n")
+	err := Collect(Options{Dir: root, Out: t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), "statement coverage failed") {
+		t.Fatalf("error = %v, want statement coverage failed", err)
+	}
+	if !strings.Contains(err.Error(), "zero=") {
+		t.Fatalf("error does not name the zero-hit block: %v", err)
+	}
+}
+
+func TestCollectRejectsFailingTestsInBothRuns(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib.go", "package sample\n\nfunc F() {}\n")
+	writeTestFile(t, root, "lib_test.go", "package sample\n\nimport \"testing\"\n\nfunc TestFail(t *testing.T) { F(); t.Fatal(\"forced\") }\n")
+	err := Collect(Options{Dir: root, Out: t.TempDir()})
+	if err == nil {
+		t.Fatal("Collect accepted failing tests")
+	}
+	if !strings.Contains(err.Error(), "ordinary statement test run failed") || !strings.Contains(err.Error(), "overlay decision test run failed") {
+		t.Fatalf("error = %v, want both measurement runs to fail", err)
+	}
+}
+
+func TestArtifactCoveragePrepareOutputRejectsUnwritableParent(t *testing.T) {
+	base := t.TempDir()
+	t.Cleanup(func() { _ = os.Chmod(base, 0o755) })
+	if err := os.Chmod(base, 0o555); err != nil {
+		t.Fatalf("make parent read-only: %v", err)
+	}
+	probe := filepath.Join(base, "probe")
+	if err := os.Mkdir(probe, 0o755); err == nil {
+		_ = os.Remove(probe)
+		t.Skip("filesystem does not enforce directory write permissions")
+	}
+	_, err := prepareOutput(filepath.Join(base, "child"))
+	if err == nil || !strings.Contains(err.Error(), "create --out") {
+		t.Fatalf("error = %v, want create --out", err)
+	}
+}
+
+// A source file mutated by a test during either measurement run must make the
+// digest re-check fail closed instead of publishing artifacts for changed input.
+func TestCollectRejectsSourceChangedDuringCollection(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib.go", "package sample\n\nfunc F() {}\n")
+	writeTestFile(t, root, "lib_test.go", `package sample
+
+import (
+	"os"
+	"testing"
+)
+
+func TestTamper(t *testing.T) {
+	F()
+	if dir := os.Getenv("COVERGATE_HITS_DIR"); dir != "" {
+		data, err := os.ReadFile("lib.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile("lib.go", append(data, []byte("\n// tampered during collection\n")...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+`)
+	err := Collect(Options{Dir: root, Out: t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), "changed during collection") {
+		t.Fatalf("error = %v, want changed during collection", err)
+	}
+}
+
+func TestCollectRejectsUnexpectedDecisionHitDirectory(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib.go", "package sample\n\nfunc F(flag bool) { if flag {} }\n")
+	writeTestFile(t, root, "lib_test.go", `package sample
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDecision(t *testing.T) {
+	F(true)
+	F(false)
+	if dir := os.Getenv("COVERGATE_HITS_DIR"); dir != "" {
+		_ = os.Mkdir(filepath.Join(dir, "zzz-subdir"), 0o755)
+	}
+}
+`)
+	err := Collect(Options{Dir: root, Out: t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), "unexpected directory") {
+		t.Fatalf("error = %v, want unexpected directory", err)
+	}
+}
+
+func TestCollectRejectsUnreadableDecisionHitFile(t *testing.T) {
+	probe := t.TempDir()
+	if err := os.Symlink("missing", filepath.Join(probe, "probe")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	t.Setenv("GITHUB_SHA", "")
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib.go", "package sample\n\nfunc F(flag bool) { if flag {} }\n")
+	writeTestFile(t, root, "lib_test.go", `package sample
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDecision(t *testing.T) {
+	F(true)
+	F(false)
+	if dir := os.Getenv("COVERGATE_HITS_DIR"); dir != "" {
+		_ = os.Symlink("missing-target", filepath.Join(dir, "zzz-dangling.hits"))
+	}
+}
+`)
+	err := Collect(Options{Dir: root, Out: t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), "read hits") {
+		t.Fatalf("error = %v, want read hits", err)
+	}
+}
+
+func TestWriteArtifactsPublishesPairAndPropagatesFailures(t *testing.T) {
+	inv := sampleInventory()
+	rep := sampleReport(t, inv)
+
+	t.Run("success", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := writeArtifacts(dir, inv, rep); err != nil {
+			t.Fatalf("writeArtifacts: %v", err)
+		}
+		written, err := ReadReport(filepath.Join(dir, "report.json"))
+		if err != nil {
+			t.Fatalf("ReadReport: %v", err)
+		}
+		if written.InventorySHA256 != DigestInventory(inv) {
+			t.Fatalf("report digest = %q, want canonical inventory digest", written.InventorySHA256)
+		}
+		if err := ValidatePair(inv, written); err != nil {
+			t.Fatalf("ValidatePair: %v", err)
+		}
+	})
+
+	t.Run("inventory create temporary", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing")
+		if err := writeArtifacts(missing, inv, rep); err == nil {
+			t.Fatal("writeArtifacts accepted a missing directory")
+		}
+	})
+
+	t.Run("report replace", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "report.json"), 0o755); err != nil {
+			t.Fatalf("block report destination: %v", err)
+		}
+		err := writeArtifacts(dir, inv, rep)
+		if err == nil || !strings.Contains(err.Error(), "replace") {
+			t.Fatalf("error = %v, want replace failure", err)
+		}
+	})
+
+	t.Run("self check", func(t *testing.T) {
+		dir := t.TempDir()
+		bad := rep
+		bad.Status = StatusFail
+		err := writeArtifacts(dir, inv, bad)
+		if err == nil || !strings.Contains(err.Error(), "self-check") {
+			t.Fatalf("error = %v, want self-check failure", err)
+		}
+	})
+}
+
+func TestResolveOutputPropagatesResolutionFailure(t *testing.T) {
+	if _, err := resolveOutput("relative", func(string) (string, error) {
+		return "", os.ErrInvalid
+	}); err == nil || !strings.Contains(err.Error(), "resolve --out") {
+		t.Fatalf("error = %v, want resolve --out", err)
+	}
+	if _, err := resolveOutput(" \t ", filepath.Abs); err == nil || !strings.Contains(err.Error(), "requires --out") {
+		t.Fatalf("blank error = %v", err)
+	}
+	out := t.TempDir()
+	got, err := resolveOutput(out, filepath.Abs)
+	if err != nil || got != out {
+		t.Fatalf("resolveOutput(%q) = %q, %v", out, got, err)
+	}
+}
+
+func TestCollectDefaultsToCurrentDirectory(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib.go", "package sample\n\nfunc Decide(flag bool) bool { return flag }\n")
+	writeTestFile(t, root, "lib_test.go", `package sample
+
+import "testing"
+
+func TestDecide(t *testing.T) {
+	_ = Decide(true)
+	_ = Decide(false)
+}
+`)
+	t.Chdir(root)
+	out := t.TempDir()
+	if err := Collect(Options{Out: out}); err != nil {
+		t.Fatalf("Collect with default directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "inventory.json")); err != nil {
+		t.Fatalf("inventory.json missing: %v", err)
+	}
+}
+
+func TestCollectIntoRejectsUnusableWorkDirectory(t *testing.T) {
+	out := t.TempDir()
+	blocked := writeTestFile(t, t.TempDir(), "tmp", "not a directory")
+	t.Setenv("TMPDIR", blocked)
+	err := collectInto(out, SourceSet{Module: ModuleInfo{Root: t.TempDir()}}, Provenance{})
+	if err == nil || !strings.Contains(err.Error(), "create work directory") {
+		t.Fatalf("error = %v, want create work directory", err)
+	}
+	cliCoverageRequireAbsent(t, out, "inventory.json", "report.json")
+}
+
+func TestParseWorkDirRejectsRelativeWorkDirectory(t *testing.T) {
+	owned := t.TempDir()
+	runDir := t.TempDir()
+	t.Chdir(runDir)
+	if err := os.Mkdir("relative-work", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := parseWorkDir("WORK=relative-work", owned)
+	if err == nil || !strings.Contains(err.Error(), "outside owned GOTMPDIR") {
+		t.Fatalf("error = %v, want outside owned GOTMPDIR", err)
+	}
+}
+
+func TestParseWorkDirRejectsParentDirectory(t *testing.T) {
+	owned := t.TempDir()
+	_, err := parseWorkDir("WORK="+filepath.Dir(owned), owned)
+	if err == nil || !strings.Contains(err.Error(), "outside owned GOTMPDIR") {
+		t.Fatalf("error = %v, want outside owned GOTMPDIR", err)
+	}
+}
+
+func TestParseStatementRunRejectsMalformedEvent(t *testing.T) {
+	if _, _, err := parseStatementRun("{not json", t.TempDir()); err == nil || !strings.Contains(err.Error(), "decode go test event") {
+		t.Fatalf("error = %v, want decode go test event", err)
+	}
+}
+
+func TestReadStatementProfileRejectsMissingFile(t *testing.T) {
+	if _, _, err := readStatementProfile(filepath.Join(t.TempDir(), "missing.cover"), SourceSet{}); err == nil || !strings.Contains(err.Error(), "read statement profile") {
+		t.Fatalf("error = %v, want read statement profile", err)
+	}
+}
+
+func TestReadDecisionHitsRejectsMalformedOutput(t *testing.T) {
+	if _, _, err := readDecisionHits("{not json", t.TempDir()); err == nil || !strings.Contains(err.Error(), "decode go test event") {
+		t.Fatalf("error = %v, want decode go test event", err)
+	}
+}
+
+func TestReadSubprocessCoverageRejectsMissingOutput(t *testing.T) {
+	output := t.TempDir()
+	if _, err := readSubprocessCoverage(output, SourceSet{}); err == nil || !strings.Contains(err.Error(), "read subprocess coverage") {
+		t.Fatalf("error = %v, want read subprocess coverage", err)
+	}
+}
+
+func TestReadSubprocessCoverageRejectsWrongMode(t *testing.T) {
+	output := writeTestFile(t, t.TempDir(), "subprocess.cover", "mode: set\n")
+	if _, err := readSubprocessCoverage(output, SourceSet{}); err == nil || !strings.Contains(err.Error(), "parse subprocess coverage") {
+		t.Fatalf("error = %v, want parse subprocess coverage", err)
+	}
+}
+
+func TestMergeHitsKeepsLargestCount(t *testing.T) {
+	dst := map[string]uint64{"a": 1, "b": 5}
+	mergeHits(dst, map[string]uint64{"a": 3, "b": 2, "c": 4})
+	want := map[string]uint64{"a": 3, "b": 5, "c": 4}
+	if len(dst) != len(want) {
+		t.Fatalf("merged hits = %v, want %v", dst, want)
+	}
+	for id, count := range want {
+		if dst[id] != count {
+			t.Fatalf("merged hits = %v, want %v", dst, want)
+		}
+	}
+}
+
+func TestCollectStatementsRejectsContradictoryWorkRecord(t *testing.T) {
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib.go", "package sample\n\nfunc Used() {}\n")
+	writeTestFile(t, root, "lib_test.go", `package sample
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestUsed(t *testing.T) {
+	Used()
+	fmt.Println("WORK=.")
+}
+`)
+	set, err := SelectSources(root, nil)
+	if err != nil {
+		t.Fatalf("SelectSources: %v", err)
+	}
+	_, _, _, err = collectStatements(set, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "outside owned GOTMPDIR") {
+		t.Fatalf("error = %v, want outside owned GOTMPDIR", err)
+	}
+}
+
+func TestCollectStatementsRejectsUnreadableStatementProfile(t *testing.T) {
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib.go", "package sample\n\nfunc Used() {}\n")
+	writeTestFile(t, root, "lib_test.go", "package sample\n\nimport \"testing\"\n\nfunc TestUsed(t *testing.T) { Used() }\n")
+	set, err := SelectSources(root, nil)
+	if err != nil {
+		t.Fatalf("SelectSources: %v", err)
+	}
+	work := t.TempDir()
+	if err := os.Symlink(os.DevNull, filepath.Join(work, "statements.cover")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	_, _, _, err = collectStatements(set, work)
+	if err == nil || !strings.Contains(err.Error(), "no mode line") {
+		t.Fatalf("error = %v, want no mode line", err)
+	}
+}
+
+func TestCollectStatementsRejectsSetModeSubprocessCoverage(t *testing.T) {
+	root := fixtureModule(t)
+	writeTestFile(t, root, "lib.go", "package sample\n\nfunc Used() {}\n")
+	writeTestFile(t, root, "lib_test.go", `package sample
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestUsed(t *testing.T) { Used() }
+
+func TestSetModeTool(t *testing.T) {
+	work := retainedWorkDir(t)
+	coverDir := filepath.Join(work, "aaa-setmode", "gocoverdir")
+	if err := os.MkdirAll(coverDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(t.TempDir(), "tool")
+	build := exec.Command("go", "build", "-cover", "-covermode=set", "-o", binary, "./testdata/tool")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build set-mode tool: %v\n%s", err, out)
+	}
+	run := exec.Command(binary)
+	run.Env = replaceEnv(os.Environ(), "GOCOVERDIR", coverDir)
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("run set-mode tool: %v\n%s", err, out)
+	}
+}
+
+func retainedWorkDir(t *testing.T) string {
+	t.Helper()
+	root := os.Getenv("GOTMPDIR")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatalf("read GOTMPDIR: %v", err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "go-build") {
+			continue
+		}
+		candidate := filepath.Join(root, entry.Name())
+		if info, err := os.Stat(filepath.Join(candidate, "b001")); err == nil && info.IsDir() {
+			return candidate
+		}
+	}
+	t.Fatal("retained go work directory not found")
+	return ""
+}
+
+func replaceEnv(env []string, name, value string) []string {
+	prefix := name + "="
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, prefix) {
+			out = append(out, entry)
+		}
+	}
+	return append(out, prefix+value)
+}
+`)
+	writeTestFile(t, root, "testdata/tool/main.go", "package main\n\nfunc main() {}\n")
+	set, err := SelectSources(root, nil)
+	if err != nil {
+		t.Fatalf("SelectSources: %v", err)
+	}
+	_, _, _, err = collectStatements(set, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "parse subprocess coverage") {
+		t.Fatalf("error = %v, want parse subprocess coverage", err)
+	}
+}

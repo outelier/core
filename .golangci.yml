@@ -1,0 +1,25 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard
+  exclusions:
+    rules:
+      # The reviewed collector/merge baseline deliberately ignores errors from
+      # best-effort cleanup and diagnostics writes. Keep the exclusion narrow
+      # so new unchecked errors still fail.
+      - linters:
+          - errcheck
+        text: 'Error return value of `(fmt\.Fprint[a-zA-Z]*|os\.Remove(All)?|[A-Za-z0-9_]+\.Close)` is not checked'
+      # These style findings predate the F2c wiring and live only in reviewed
+      # collector/instrumentation files.
+      - linters:
+          - staticcheck
+        path: 'internal/covergate/(source|instrument)\.go'
+        text: '^(ST1005|ST1023|QF1011):'
+
+formatters:
+  enable:
+    - gofmt

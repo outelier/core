@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    name: coverage (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            goos: linux
+            goarch: amd64
+          - runner: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+          - runner: macos-15-intel
+            goos: darwin
+            goarch: amd64
+          - runner: macos-15
+            goos: darwin
+            goarch: arm64
+          - runner: windows-2025
+            goos: windows
+            goarch: amd64
+          - runner: windows-11-arm
+            goos: windows
+            goarch: arm64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: Set up just
+        uses: extractions/setup-just@v4
+        with:
+          just-version: "1.59.0"
+      - name: Run quality gates
+        run: just check
+      - name: Upload coverage reports
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            coverage/inventory.json
+            coverage/report.json
+          if-no-files-found: error
+          retention-days: 1
+
+  coverage-merge:
+    name: coverage-merge
+    # The matrix job waits for every one of its six expansions.
+    needs: [coverage]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: Download coverage reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage-reports
+          merge-multiple: false
+      - name: Require successful coverage matrix
+        shell: bash
+        env:
+          MATRIX_RESULT: ${{ needs.coverage.result }}
+          COVERAGE_REPORTS: ${{ runner.temp }}/coverage-reports
+        run: |
+          set -euo pipefail
+          if [ "$MATRIX_RESULT" != "success" ]; then
+            echo "coverage matrix result was $MATRIX_RESULT" >&2
+            exit 1
+          fi
+          for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64 windows-arm64; do
+            test -f "$COVERAGE_REPORTS/coverage-$platform/inventory.json"
+            test -f "$COVERAGE_REPORTS/coverage-$platform/report.json"
+          done
+      - name: Verify six-platform coverage
+        shell: bash
+        env:
+          COVERAGE_REPORTS: ${{ runner.temp }}/coverage-reports
+        run: |
+          set -euo pipefail
+          go run ./cmd/covergate merge --reports "$COVERAGE_REPORTS"
