@@ -24,7 +24,7 @@ module version is selected explicitly as `v0.1.0`.
 Use Go `1.27.4` in the release and independent-consumer examples:
 
 ```yaml
-go-version: '1.27.4'
+go-version: "1.27.4"
 ```
 
 Do not infer a version from Git, configuration, or a checkout. Do not use a
@@ -86,15 +86,21 @@ only on the verified candidate SHA. `v0.1.0` is immutable and must not be
 moved. `v0` may advance only in a later, explicitly approved compatible
 workflow release; it is not a substitute for the exact module version.
 
-The caller must use both pins for their separate purposes:
+Use both pins for their separate purposes. For the independent caller probe,
+keep the fixture’s names and quoting as shown so the test can mutate it to
+exercise invalid inputs:
 
 ```yaml
-uses: outelier/core/.github/workflows/reusable-go-ci.yml@v0
-with:
-  go-version: '1.27.4'
-  core-ref: v0.1.0
+name: Consumer CI
+on: [push, pull_request]
 permissions:
   contents: read
+jobs:
+  quality:
+    uses: outelier/core/.github/workflows/reusable-go-ci.yml@v0
+    with:
+      go-version: "1.27.4"
+      core-ref: v0.1.0
 ```
 
 The `uses:` value is the workflow major alias. `core-ref` is the exact Go
@@ -103,12 +109,35 @@ branch, or claim that the alias itself proves the module revision. Record the
 resolved commit SHA as provenance evidence rather than putting a SHA in the
 caller ref.
 
-## Independent resolution gate
+## Independent preflight before tagging
 
-Resolve the module and workflow from an unrelated temporary directory, not from
-local checkout refs. The module must report `v0.1.0`, `go mod verify` must pass,
-and the independent caller fixture must accept the major workflow alias plus
-separate exact `core-ref`.
+From an unrelated temporary Go module, fetch Core by the candidate commit SHA,
+verify its dependencies, and build against its exported packages. This checks
+candidate usability without creating a tag. Separately validate a caller
+fixture that uses `@v0` for the workflow and `v0.1.0` for `core-ref`; reject
+swapped values. Check that neither release tag exists locally or on the
+canonical remote. The caller fixture validates contract shape, not resolution
+of unpublished refs.
+
+## Authorized publication
+
+After the candidate passes review, the seven hosted jobs, and preflight, an
+explicitly authorized release operator can create and push the refs atomically.
+Recheck that the worktree is clean, `HEAD` and the canonical remote’s `main`
+still match `CANDIDATE`, and the tags are absent. Do not overwrite either ref.
+
+```bash
+git tag -a v0.1.0 "$CANDIDATE" -m "core v0.1.0"
+git tag -a v0 "$CANDIDATE" -m "Reusable workflow major v0"
+git push --atomic origin refs/tags/v0.1.0 refs/tags/v0
+```
+
+## Verify the published refs independently
+
+After the tag push, resolve the exact Go module and workflow alias from an
+unrelated temporary directory, not from local refs. The module must report
+`v0.1.0`, `go mod verify` must pass, and both remote tags must resolve to the
+verified candidate SHA.
 
 ```bash
 CORE_DIR=$(pwd -P)
@@ -142,34 +171,9 @@ candidate SHA, and that revision must contain
 values. Independent resolution is a release gate, not an optional follow-up.
 G1 may not start until both refs resolve independently.
 
-## Conditional publication sequence
+## Release evidence
 
-Only after the seven-job CI result and independent resolution have been
-recorded may an explicitly authorized release operator create and push the two
-refs atomically:
-
-```bash
-# Only after all gates above pass and release is explicitly authorized:
-git tag -a v0.1.0 "$CANDIDATE" -m "core v0.1.0"
-git tag -a v0 "$CANDIDATE" -m "Reusable workflow major v0"
-git push --atomic origin refs/tags/v0.1.0 refs/tags/v0
-```
-
-These commands are shown to define the conditional procedure only. They are not
-implied actions for documentation work. Do not create tags or push from this
-task, and do not publish a release when writing or reviewing this page.
-
-## Documentation verification
-
-The documentation repository is verified separately after the code and release
-procedure are complete:
-
-```bash
-pnpm check && pnpm build
-```
-
-The expected result is a passing Docus check and build. Code and documentation
-commits are separate and require authorization; tagging and pushing are
-separate authorized actions. Record the seven job conclusions, candidate SHA,
-module resolution, workflow resolution, and documentation build result as
-release evidence.
+Record the seven job conclusions, candidate SHA, independent preflight, and
+post-push module and workflow resolution. If either tag fails to resolve to
+the verified SHA, stop downstream adoption and investigate; do not move the
+exact module tag. This procedure does not deploy the user documentation site.

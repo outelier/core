@@ -131,7 +131,10 @@ confinement separately.
 `Name`. They reject duplicate or case-fold-colliding names, unsafe names,
 missing or symlinked sources, and oversized inputs. Each package is written to a
 temporary file in `dst`'s directory and renamed over `dst`; a failure leaves no
-partial archive. Source and destination operations must not follow symlinks.
+partial archive. Each source’s final component is opened without following a
+symlink. The caller supplies trusted source directories and destination parent;
+these APIs have no project-root argument. Use `SumFile` or `Verify` for confined
+reads of project-relative artifacts.
 
 Tar gzip archives use PAX headers, epoch modification time, uid and gid `0`,
 empty uname and gname, no extended attributes, and mode `0755` when `Mode` has
