@@ -1,0 +1,235 @@
+---
+title: Coverage and CI
+description: How the core coverage gate collects fixed decisions, merges six native reports, and wires reusable CI for consumers.
+---
+
+## What the gate measures
+
+Core does not accept a rounded coverage percentage. The gate builds a fixed
+inventory before tests run and requires every selected statement block and every
+decision outcome to be observed at least once.
+
+A decision outcome has a stable identity of the form
+`package:file:line:column:edge`. The edge records both sides of a condition,
+loop entry and exit, and each switch, type-switch, and select alternative. The
+inventory is derived from the production sources selected by the Go build
+context, never from hit data. `_test.go` files and test-only helper packages stay
+out of the denominator; a package that contains production code is production
+even when its directory looks like a test helper.
+
+Because the denominator is fixed before measurement, changing test order or
+adding hits cannot move a target. A newly selected decision, a removed report,
+or an unobserved edge fails the gate.
+
+## Local collection
+
+`just coverage` runs the checked-in collector:
+
+```sh
+go run ./cmd/covergate collect --out coverage
+```
+
+The collector writes two files:
+
+| File | Meaning |
+| :--- | :--- |
+| `coverage/inventory.json` | The fixed platform, source manifest, statements, and decision outcomes |
+| `coverage/report.json` | The measured statement and decision hits for that inventory |
+
+A successful run also self-checks the pair before returning. On failure, the
+collector removes stale passing files and writes `coverage/failure.json`, so a
+previous green artifact cannot be mistaken for the current run.
+
+`just check` runs lint, tests, and `coverage` in order. The coverage recipe is
+not optional and the collector really fails when any selected statement or
+decision is below 100%; the threshold is not weakened, skipped, or rounded.
+
+## cgo-free measurement
+
+Measurement uses `CGO_ENABLED=0` so the gate does not require a C compiler.
+A second `CGO_ENABLED=1` `go list` probe is detection-only: it parses the source
+selection and fails closed if enabling cgo would add CgoFiles or otherwise change
+the selected production set. It never compiles or runs cgo code. This keeps the
+denominator identical on hosts and CI runners that have different C toolchains.
+
+The collector also freezes `GOFLAGS`, `GOWORK`, `GO111MODULE`, `GOOS`,
+`GOARCH`, toolchain/experiment overrides, and the coverage hit variables before
+selecting sources, so inherited environment settings cannot silently change the
+reported set.
+
+## Six-platform CI
+
+`.github/workflows/ci.yml` runs on pull requests, pushes, and manual dispatch.
+It fans out the fixed native matrix:
+
+| Runner | Platform |
+| :--- | :--- |
+| `ubuntu-24.04` | `linux/amd64` |
+| `ubuntu-24.04-arm` | `linux/arm64` |
+| `macos-15-intel` | `darwin/amd64` |
+| `macos-15` | `darwin/arm64` |
+| `windows-2025` | `windows/amd64` |
+| `windows-11-arm` | `windows/arm64` |
+
+Each job runs `just check` and, only on success, uploads exactly
+`coverage/inventory.json` and `coverage/report.json` as
+`coverage-<goos>-<goarch>`. The `coverage-merge` job depends on the whole matrix
+and runs with `if: ${{ !cancelled() }}` so a failed matrix still reports a
+failure instead of silently skipping the gate. Its guard fails closed unless
+`needs.coverage.result` is `success` and all six `inventory.json`/`report.json`
+pairs are present. It checks out the consumer repository at `${{ github.sha }}`,
+downloads the six artifacts under `${{ runner.temp }}/coverage-reports` outside
+the clean checkout, and verifies the fixed inventory and every report with the
+checked-in gate. There is no `continue-on-error`.
+
+## Merge contract
+
+`go run ./cmd/covergate merge --reports <dir>` accepts exactly six directories,
+one for each `coverage-<goos>-<goarch>` pair. It rejects a missing, duplicated,
+extra, or mismatched platform, a report that names the wrong platform, and an
+unexpected file inside a platform directory.
+
+The merge also rejects:
+
+- a local or dirty checkout, or `GITHUB_SHA` that is not the clean checked-out
+  `HEAD`;
+- a different module path or Go version from the merge runner;
+- altered or non-canonical `inventory.json` or `report.json` bytes;
+- an inventory digest that does not match the report;
+- a source manifest, decision inventory, or compiler statement witness that
+  does not match a fresh `go list` / `go tool cover` / `go tool covdata`
+  recomputation from the checkout;
+- missing test evidence, untaken statements, or untaken decisions.
+
+The recomputation builds no target binary. It uses compiler metadata only, so a
+matching checksum alone is not accepted as proof that the reports describe the
+checkout.
+
+## Consumer wiring
+
+A consumer calls the reusable workflow at job level, for example with
+`jobs.quality.uses`. The called workflow owns the checkout, matrix, and quality
+steps, so the call job declares only `uses` and `with`, with no `steps`,
+`runs-on`, or checkout of its own:
+
+```yaml
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    uses: outelier/core/.github/workflows/reusable-go-ci.yml@v0
+    with:
+      go-version: "1.27.4"
+      core-ref: v0.1.0
+```
+
+`go-version` must be an exact Go toolchain version and `core-ref` must be a
+canonical exact SemVer Go module tag (`vMAJOR.MINOR.PATCH`, optionally a valid
+prerelease). Build metadata, leading-zero numeric prerelease identifiers, empty
+dot members, a workflow major alias such as `v0`, a branch, a commit SHA, or
+`latest` is rejected. The caller declares no `secrets:` and uses
+`permissions: contents: read` only.
+
+The job ID is arbitrary; `quality` is only an example. Exactly one job may make
+this job-level reusable call. Any additional jobs must be ordinary step-based
+jobs with `runs-on` and `steps`, read-only permissions, and no secrets. An
+additional job-level `uses` or reusable workflow call is rejected, and any
+step-level workflow call is rejected.
+
+The reusable workflow declares exactly those two string inputs and no secrets.
+It checks out `${{ github.repository }}` at `${{ github.sha }}`, never the core
+repository or core source. It passes inputs through environment variables,
+validates the version and tag before use, and runs `just check` literally on
+each runner with `CORE_COVERGATE_REF` set to the validated `core-ref`.
+
+The resolved reusable workflow commit cannot be read with
+`github.workflow_sha` inside the called workflow: in a callee that value
+identifies the caller workflow. Record the actual `referenced_workflows[].sha`
+from the authorized Actions run/attempt metadata at verification. Keep
+`permissions: contents: read`; no token permission change is needed.
+
+## Consumer repository setup
+
+Keep the collector output inside an ignored directory. Add this to the
+consumer's `.gitignore`:
+
+```gitignore
+/coverage/
+```
+
+Add the same LF attribute the core repository uses so source digests match on
+Windows and Unix checkouts. Add this to the consumer's `.gitattributes`:
+
+```gitattributes
+*.go text eol=lf
+```
+
+The collector writes `coverage/inventory.json` and `coverage/report.json` inside
+the ignored `coverage/` directory. The merge job downloads the six platform
+directories under `${{ runner.temp }}/coverage-reports`, outside the clean
+checkout, so downloaded artifacts never dirty the repository.
+
+The consumer's `just check` must run its own coverage collection with a
+portable `just` variable that defaults the reference when CI does not set it:
+
+```just
+core_ref := env_var_or_default("CORE_COVERGATE_REF", "v0.1.0")
+
+coverage:
+    go run "github.com/outelier/core/cmd/covergate@{{core_ref}}" collect --out coverage
+
+check: lint test coverage
+```
+
+After all six jobs pass, the reusable workflow merge runs the same pinned
+module tag with its validated environment:
+
+```sh
+go run github.com/outelier/core/cmd/covergate@"$INPUT_CORE_REF" merge --reports "$COVERAGE_REPORTS"
+```
+
+Core itself never uses the published module: its `just coverage` always runs
+`go run ./cmd/covergate`, so a local gate cannot pass by accidentally testing a
+different released version.
+
+## Line endings and origins
+
+The inventory digests source bytes. Core commits `.gitattributes` with
+`*.go text eol=lf` so Windows checkouts hash the same as Unix checkouts. Product
+repositories that adopt the gate need the same attribute; without it, a checkout
+can fail on digest equality even when the source is textually identical.
+
+Reports record the module path and module-relative source paths. The absolute
+repository origin, remote URL, and local directory are not part of the contract,
+so a report can be verified from any checkout path with the same module and
+commit. The merge still requires the triggering commit SHA to be available in
+the checkout it inspects.
+
+## Current status
+
+Core passed `just check` locally on macOS arm64 with Go 1.27.4: the run covered
+2,947 of 2,947 statements and 2,329 of 2,329 decision outcomes. This verifies
+only that host. The six native CI jobs and their merge are still required; a
+local report does not satisfy the matrix gate.
+
+### Reproduce locally
+
+Use an exact Go 1.27.4 toolchain:
+
+```sh
+go test ./... -count=1
+go vet ./...
+go run ./cmd/covergate collect --out coverage
+just check
+```
+
+`just coverage` writes `coverage/inventory.json` and `coverage/report.json` on
+success. A red run leaves `coverage/failure.json` after removing stale passing
+files; read that file for the exact missing statement or decision identity.
+
+For the documentation site itself, run `pnpm check` and `pnpm build` from the
+documentation repository. Those commands validate this page and the Docus build
+independently of the Go coverage gate.
+
+See [the Core release procedure](releasing-core.md) for the next verification steps.

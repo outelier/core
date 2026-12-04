@@ -1,0 +1,176 @@
+---
+title: Core Distribution Primitives
+description: The strict manifest, checksum, verification, and deterministic archive contract shared by Outelier tools.
+---
+
+## Scope
+
+The `dist` package is stateless wire and archive plumbing. It owns the manifest,
+checksum, verification, and archive rules used by Outelier. It does not resolve
+versions, read configuration, invoke Git, or parse CLI arguments. The caller
+supplies the release version.
+
+## Public API
+
+```go
+package dist
+
+import (
+	"io"
+	"io/fs"
+)
+
+type Artifact struct {
+	Name   string  `json:"name"`
+	Path   string  `json:"path"`
+	Format string  `json:"format"`
+	SHA256 string  `json:"sha256"`
+	OS     *string `json:"os"`
+	Arch   *string `json:"arch"`
+	Size   int64   `json:"size"`
+}
+
+type Manifest struct {
+	SchemaVersion int        `json:"schema_version"`
+	Version       string     `json:"version"`
+	Artifacts     []Artifact `json:"artifacts"`
+}
+
+type InputFile struct {
+	Source string
+	Name   string
+	Mode   fs.FileMode
+}
+
+func WriteManifest(w io.Writer, m Manifest) error
+func ReadManifest(r io.Reader) (Manifest, error)
+func WriteChecksums(w io.Writer, artifacts []Artifact) error
+func ReadChecksums(r io.Reader) (map[string]string, error)
+func Verify(root, directory string, m Manifest) error
+func SumFile(root, directory, path string) (size int64, sha256 string, err error)
+func PackageTarGz(dst string, files []InputFile) error
+func PackageZip(dst string, files []InputFile) error
+```
+
+## Manifest contract
+
+`artifacts.json` uses exactly these JSON keys: `schema_version`, `version`, and
+`artifacts`, with artifact keys `name`, `path`, `format`, `sha256`, `os`, `arch`,
+and `size`. The schema version is `1`. `version` is non-empty and comes from
+the caller; `dist` never computes or resolves it.
+
+`format` is one of `raw`, `tar.gz`, or `zip`. `os` and `arch` are a pair: both
+are non-empty for a known platform, including platform-specific raw artifacts,
+or both are `null` when the platform is unavailable or not applicable. A mixed
+pair is invalid. `size` is the uncompressed file size in bytes, and `sha256` is
+lowercase 64-character hexadecimal.
+
+`name` is a unique portable basename. `path` is slash-separated, project-
+relative, and must be exactly `<directory>/<name>`, for example
+`dist/hello.txt`. Names are compared for case-fold collisions. Names may contain
+interior spaces, but may not be empty, `/`, `\\`, control characters, `.` or
+`..`, leading or trailing spaces or dots, Windows-reserved characters, or
+Windows device names. A name is at most 255 bytes and a path is at most 1024
+bytes. The archive limits are 10,000 entries and 4 GiB aggregate uncompressed
+content.
+
+`WriteManifest` validates before writing anything, sorts artifacts by `Name` in
+byte order, uses two-space JSON indentation, and emits exactly one trailing LF.
+It never closes the supplied writer. It rejects unknown formats, invalid names,
+paths, sizes, hashes, duplicate or case-fold-colliding names, and mixed platform
+pairs.
+
+`ReadManifest` uses the same validator after strict parsing. It rejects unknown
+fields, duplicate JSON keys, trailing data, a schema other than `1`, an empty
+version, invalid names or paths, invalid sizes or hashes, and mixed or empty
+platform values. Read and write therefore agree on every enum, name, path, and
+platform-pair rule.
+
+## Checksums
+
+`WriteChecksums` validates names and hashes before writing anything, sorts by
+portable `Name`, and writes one record per line:
+
+```text
+<64 lowercase hex sha256><two spaces><name>\n
+```
+
+`ReadChecksums` accepts only that exact grammar. Records must be sorted by name,
+unique, terminated by LF, and use exactly two spaces. It rejects one space,
+extra whitespace, uppercase or non-64-hex hashes, duplicate or case-fold-
+colliding names, unsorted records, and a missing final LF.
+
+For example, the canonical checksum line is:
+
+```text
+5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03  hello.txt
+```
+
+## Confined verification
+
+`SumFile` and `Verify` use a confined resolver. `root` is the trust root and
+`directory` is the allowed output directory. The directory must be non-empty,
+relative, slash-separated, free of `..`, `.`, backslashes, volume names, and
+symlinks, and must resolve to a real directory below `root`.
+
+Each artifact path must remain inside `root/directory`. Absolute paths,
+traversal, `./`, backslashes, volume names, escaping symlinks, paths outside the
+selected directory, symlinks, and non-regular files are rejected. Negative
+sizes and values beyond the documented caps are rejected as well. `SumFile`
+returns the exact size and lowercase SHA-256. `Verify` requires every artifact
+path to equal `directory/Name`, then compares its regular-file size and digest,
+reporting the first violating artifact.
+
+The package does not define typed metadata or path sentinel errors. Consumers
+map manifest or checksum parse errors to their metadata error and check path
+confinement separately.
+
+## Deterministic archives
+
+`PackageTarGz` and `PackageZip` validate and sort `InputFile` entries by slash
+`Name`. They reject duplicate or case-fold-colliding names, unsafe names,
+missing or symlinked sources, and oversized inputs. Each package is written to a
+temporary file in `dst`'s directory and renamed over `dst`; a failure leaves no
+partial archive. Source and destination operations must not follow symlinks.
+
+Tar gzip archives use PAX headers, epoch modification time, uid and gid `0`,
+empty uname and gname, no extended attributes, and mode `0755` when `Mode` has
+any execute bit or `0644` otherwise. Gzip uses best compression, zero
+modification time, `OS = 255`, and empty name and comment.
+
+Zip archives use deflate, the timestamp `1980-01-01T00:00:00Z`, normalized
+modes, sorted entries, and no extra fields or comments. Repeating a package
+operation with the same inputs produces identical bytes.
+
+## Canonical v1 fixture
+
+The canonical fixture is `dist/testdata/v1/dist/hello.txt`, containing exactly
+`hello\n` (6 bytes). Its SHA-256 is
+`5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03`.
+
+`dist/testdata/v1/dist/checksums.txt` contains exactly that lowercase hash,
+two spaces, `hello.txt`, and LF. `dist/testdata/v1/dist/artifacts.json` is the
+v1 manifest with `version: "1.2.0"` and one raw artifact:
+
+```json
+{
+  "schema_version": 1,
+  "version": "1.2.0",
+  "artifacts": [
+    {
+      "name": "hello.txt",
+      "path": "dist/hello.txt",
+      "format": "raw",
+      "sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+      "os": null,
+      "arch": null,
+      "size": 6
+    }
+  ]
+}
+```
+
+Generate the manifest with `WriteManifest`; its byte order, two-space
+indentation, and single LF are part of the fixture contract. The fixture must
+round-trip through `ReadManifest`, `ReadChecksums`, and `Verify` without
+modification.
