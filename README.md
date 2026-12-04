@@ -145,3 +145,31 @@ func main() {
 	// Perform the owned transaction while the lease is held.
 }
 ```
+
+## Verify a distribution manifest
+
+```go
+package main
+
+import (
+	"log"
+	"os"
+
+	"github.com/outelier/core/dist"
+)
+
+func main() {
+	file, err := os.Open("dist/artifacts.json")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer file.Close()
+	manifest, err := dist.ReadManifest(file)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := dist.Verify(".", "dist", manifest); err != nil {
+		log.Fatal(err)
+	}
+}
+```

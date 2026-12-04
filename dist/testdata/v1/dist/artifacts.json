@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "version": "1.2.0",
+  "artifacts": [
+    {
+      "name": "hello.txt",
+      "path": "dist/hello.txt",
+      "format": "raw",
+      "sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+      "os": null,
+      "arch": null,
+      "size": 6
+    }
+  ]
+}
