@@ -114,13 +114,21 @@ func TestRunHonorsDir(t *testing.T) {
 	}
 }
 
-func TestOverlayEnvFoldsKeys(t *testing.T) {
-	got, err := overlayEnv([]string{"Path=old", "OTHER=kept"}, []string{"PATH=new"}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"PATH=new", "OTHER=kept"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("environment = %#v, want %#v", got, want)
+func TestOverlayEnvKeyMatching(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		caseInsensitive bool
+		want            []string
+	}{
+		{"case-sensitive", false, []string{"Path=old", "OTHER=kept", "PATH=new"}},
+		{"case-insensitive", true, []string{"PATH=new", "OTHER=kept"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := overlayEnv([]string{"Path=old", "OTHER=kept"}, []string{"PATH=new"}, tt.caseInsensitive)
+			if err != nil || !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("environment = %#v, error = %v; want %#v", got, err, tt.want)
+			}
+		})
 	}
 }
 
