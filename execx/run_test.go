@@ -37,6 +37,13 @@ func TestHelperProcess(t *testing.T) {
 				for _, key := range os.Args[i+2:] {
 					fmt.Fprintf(os.Stdout, "%s=%s\n", key, os.Getenv(key))
 				}
+			case "env-list":
+				for _, entry := range os.Environ() {
+					key, value, _ := strings.Cut(entry, "=")
+					if strings.EqualFold(key, os.Args[i+2]) {
+						fmt.Fprintln(os.Stdout, value)
+					}
+				}
 			case "stdin":
 				input, err := io.ReadAll(os.Stdin)
 				if err != nil {
@@ -163,14 +170,15 @@ func TestRunMergesEnvCaseInsensitiveWindows(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows environment semantics")
 	}
+	t.Setenv("Path", "inherited")
 	var out bytes.Buffer
-	cmd := helperCommand("env", "PATH")
-	cmd.Env = []string{"Path=inherited", "PATH=overridden"}
+	cmd := helperCommand("env-list", "PATH")
+	cmd.Env = append(cmd.Env, "PATH=overridden")
 	if err := Run(context.Background(), cmd, Streams{Out: &out}); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(out.String()); got != "PATH=overridden" {
-		t.Fatalf("environment = %q", got)
+	if got := out.String(); got != "overridden\n" {
+		t.Fatalf("PATH entries = %q, want exactly one override", got)
 	}
 }
 

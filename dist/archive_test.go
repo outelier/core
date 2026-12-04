@@ -233,7 +233,7 @@ func TestPackageRejectsSameSizeReplacementBeforeCopy(t *testing.T) {
 	root := t.TempDir()
 	source := filepath.Join(root, "source")
 	writeArchiveSource(t, root, "source", "old")
-	info, err := os.Lstat(source)
+	entries, err := prepareArchiveFiles([]InputFile{{Source: source, Name: "source", Mode: 0o644}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,11 +246,7 @@ func TestPackageRejectsSameSizeReplacementBeforeCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	err = copyArchiveSource(&output, archiveEntry{
-		InputFile: InputFile{Source: source, Name: "source", Mode: 0o644},
-		info:      info,
-		size:      info.Size(),
-	})
+	err = copyArchiveSource(&output, entries[0])
 	if err == nil {
 		t.Fatal("expected replacement source error")
 	}
@@ -335,8 +331,10 @@ func TestArchiveCopySourceFailures(t *testing.T) {
 	if err := copyArchiveSource(io.Discard, wrongSize); err == nil {
 		t.Fatal("expected changed-size error")
 	}
-	if _, err := prepareArchiveFiles([]InputFile{{Source: filepath.Join(root, "missing"), Name: "missing"}}); err == nil {
-		t.Fatal("expected prepare missing-source error")
+	for _, path := range []string{filepath.Join(root, "missing"), filepath.Join(root, "missing-dir", "source")} {
+		if _, err := prepareArchiveFiles([]InputFile{{Source: path, Name: "missing"}}); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("prepare %q error = %v, want missing source", path, err)
+		}
 	}
 
 	oldStat := statArchiveSource

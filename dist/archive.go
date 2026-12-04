@@ -86,7 +86,7 @@ func prepareArchiveFiles(files []InputFile) ([]archiveEntry, error) {
 		}
 		seen[key] = struct{}{}
 
-		info, err := os.Lstat(file.Source)
+		info, err := archiveSourceInfo(file.Source)
 		if err != nil {
 			return nil, err
 		}
@@ -101,6 +101,17 @@ func prepareArchiveFiles(files []InputFile) ([]archiveEntry, error) {
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	return entries, nil
+}
+
+func archiveSourceInfo(source string) (fs.FileInfo, error) {
+	root, err := os.OpenRoot(filepath.Dir(source))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	// Root.Lstat captures the file identity on Windows. os.Lstat can defer
+	// looking up the file ID until SameFile, after a replacement has happened.
+	return root.Lstat(filepath.Base(source))
 }
 
 func writeArchiveAtomically(dst string, write func(*os.File) error) (err error) {
@@ -176,7 +187,7 @@ func writeZipEntry(zw *zip.Writer, entry archiveEntry) error {
 }
 
 func copyArchiveSource(dst io.Writer, entry archiveEntry) error {
-	return copyArchiveSourceWithLstat(dst, entry, os.Lstat)
+	return copyArchiveSourceWithLstat(dst, entry, archiveSourceInfo)
 }
 
 func copyArchiveSourceWithLstat(dst io.Writer, entry archiveEntry, lstat func(string) (fs.FileInfo, error)) (err error) {
