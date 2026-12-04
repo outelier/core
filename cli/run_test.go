@@ -443,17 +443,18 @@ func TestRunAdditionalOutputAndOpenBranches(t *testing.T) {
 	if code := executeCode(t, &fakeApp{}); code != ExitUsage {
 		t.Fatalf("empty args exit=%d", code)
 	}
-	dir := t.TempDir()
-	code, out, _ := execute(t, &fakeApp{starter: []byte("version: 1\n")}, "--json", "--cwd", dir, "init")
-	requireExit(t, code, ExitOK)
-	if !strings.Contains(out, `"schema_version":1`) {
-		t.Fatalf("out=%q", out)
-	}
-	dryDir := t.TempDir()
-	code, out, _ = execute(t, &fakeApp{starter: []byte("version: 1\n")}, "--json", "--dry-run", "--cwd", dryDir, "init")
-	requireExit(t, code, ExitOK)
-	if !strings.Contains(out, `"path":"`+dryDir) {
-		t.Fatalf("dry-run out=%q", out)
+	for _, extra := range [][]string{nil, {"--dry-run"}} {
+		dir := t.TempDir()
+		args := append([]string{"--json", "--cwd", dir, "init"}, extra...)
+		code, out, _ := execute(t, &fakeApp{starter: []byte("version: 1\n")}, args...)
+		requireExit(t, code, ExitOK)
+		var got map[string]any
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("decode init output %q: %v", out, err)
+		}
+		if len(got) != 2 || got["schema_version"] != float64(1) || got["path"] != filepath.Join(dir, "outgit.yaml") {
+			t.Fatalf("init output = %s", out)
+		}
 	}
 	relativeDir := t.TempDir()
 	if code := executeCode(t, &fakeApp{starter: []byte("x: 1\n")}, "--cwd", relativeDir, "--config", "custom.yaml", "init"); code != ExitOK {
