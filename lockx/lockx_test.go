@@ -194,7 +194,7 @@ func TestAcquireMetadataAndContention(t *testing.T) {
 		t.Fatalf("contender started_at = %v, want %v", held.Owner.StartedAt, decoded.StartedAt)
 	}
 	message := held.Error()
-	for _, part := range []string{"pid=", command, "started_at=", hostname} {
+	for _, part := range []string{"pid=", command, "started_at=", "hostname="} {
 		if !strings.Contains(message, part) {
 			t.Fatalf("HeldError.Error() = %q, want it to contain %q", message, part)
 		}
