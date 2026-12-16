@@ -50,6 +50,7 @@ func Verify(root, directory string, m Manifest) error
 func SumFile(root, directory, path string) (size int64, sha256 string, err error)
 func PackageTarGz(dst string, files []InputFile) error
 func PackageZip(dst string, files []InputFile) error
+func WalkTarGz(src io.Reader, visit func(name string, mode fs.FileMode, contents io.Reader) error) error
 ```
 
 ## Manifest contract
@@ -67,8 +68,10 @@ lowercase 64-character hexadecimal.
 
 `name` is a unique portable basename. `path` is slash-separated, project-
 relative, and must be exactly `<directory>/<name>`, for example
-`dist/hello.txt`. Names are compared for case-fold collisions. Names may contain
-interior spaces and may begin with a dot, but may not be empty, `/`, `\\`,
+`dist/hello.txt`. Names are compared using canonical Unicode normalization and
+Unicode simple case folding, so canonically equivalent composed and decomposed names collide.
+Names may contain interior spaces and may begin with a dot, but may not be
+empty, `/`, `\\`,
 control characters, `.` or `..`, leading or trailing spaces, trailing dots,
 Windows-reserved characters, or Windows device names. A name is at most 255 bytes and a path is at most 1024
 bytes. The archive limits are 10,000 entries and 4 GiB aggregate uncompressed
@@ -147,6 +150,24 @@ modification time, `OS = 255`, and empty name and comment.
 Zip archives use deflate, the timestamp `1980-01-01T00:00:00Z`, the supplied
 permission bits, sorted entries, and no extra fields or comments. Repeating a package
 operation with the same inputs produces identical bytes.
+
+## Streaming tar.gz verification
+
+`WalkTarGz` validates a single gzip-compressed tar stream without writing files.
+It visits regular entries in archive order, providing each slash-relative name,
+permission bits, and a reader valid only during that callback. It rejects unsafe
+paths, nonregular entries, duplicate or case-fold-colliding names, and conflicts
+between a file and another entry's parent directory. The writer uses the same
+path-conflict rules.
+
+The caller must bound compressed input separately, including gzip headers. The
+reader enforces the archive entry and aggregate file-size limits, plus a
+bounded decompressed-stream budget for headers, metadata, and padding. It drains
+unread entry data, verifies the gzip checksum, accepts bounded zero padding, and
+rejects nonzero trailing data or additional gzip members. Callbacks for earlier
+entries can run before a later error is found: callers must use private staging,
+verify the complete archive and their expected inventory, and only then publish.
+The caller remains responsible for approving the archive digest and its contents.
 
 ## Canonical v1 fixture
 

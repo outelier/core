@@ -269,11 +269,11 @@ func selectProductionPackages(root, modulePath string, packages []listedPackage,
 func sameProductionSet(a, b SourceSet) error {
 	aSources, bSources := sourceIdentities(a), sourceIdentities(b)
 	if strings.Join(aSources, "\n") != strings.Join(bSources, "\n") {
-		return fmt.Errorf("CGO_ENABLED=0 sources %v differ from CGO_ENABLED=1 sources %v", aSources, bSources)
+		return fmt.Errorf("sources %v differ from %v", aSources, bSources)
 	}
 	aPackages, bPackages := packageIdentities(a), packageIdentities(b)
 	if strings.Join(aPackages, "\n") != strings.Join(bPackages, "\n") {
-		return fmt.Errorf("CGO_ENABLED=0 packages %v differ from CGO_ENABLED=1 packages %v", aPackages, bPackages)
+		return fmt.Errorf("packages %v differ from %v", aPackages, bPackages)
 	}
 	return nil
 }

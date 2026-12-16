@@ -23,8 +23,9 @@ type Options struct {
 // Collect measures the fixed inventory for one Go module and writes
 // inventory.json and report.json side by side in Out.
 //
-// The ordinary Go statement profile (atomic, -count=1, -coverpkg=./...) and the
-// overlay decision run (unique per-process hit files via COVERGATE_HITS_DIR)
+// The ordinary Go statement profile (atomic, -count=1, exact -coverpkg import
+// paths from the frozen SourceSet) and the overlay decision run (unique
+// per-process hit files via COVERGATE_HITS_DIR)
 // must both execute tests. Every statement block and every decision outcome is
 // required; rounded percentages are never used. On any failure, prior passing
 // artifacts are removed and failure.json is written before the error returns.
@@ -92,7 +93,7 @@ func collectInto(out string, set SourceSet, provenance Provenance) error {
 	if len(measurements) > 0 {
 		return errors.Join(measurements...)
 	}
-	if err := verifySourceDigests(set); err != nil {
+	if err := verifySourceSelection(set); err != nil {
 		return err
 	}
 
@@ -261,6 +262,77 @@ func runGit(dir string, args ...string) (string, error) {
 	return string(out), err
 }
 
+const maxCoverPackageArgument = 16 * 1024
+
+var reservedCoverPatternTokens = map[string]struct{}{
+	"all":  {},
+	"std":  {},
+	"cmd":  {},
+	"tool": {},
+	"work": {},
+}
+
+// statementCoverPackages derives the exact -coverpkg import paths from the
+// frozen source selection. Directory patterns such as ./... would also match
+// packages in a dependency cache nested inside the module root, and reserved
+// or pattern tokens can silently select more or fewer packages than frozen.
+func statementCoverPackages(set SourceSet) (string, error) {
+	if len(set.Packages) == 0 {
+		return "", errors.New("covergate: statement run requires at least one selected package")
+	}
+	seen := make(map[string]struct{}, len(set.Packages))
+	importPaths := make([]string, 0, len(set.Packages))
+	for _, pkg := range set.Packages {
+		if !validCoverImportPath(pkg.ImportPath) {
+			return "", fmt.Errorf("covergate: invalid selected package import path %q", pkg.ImportPath)
+		}
+		if _, ok := seen[pkg.ImportPath]; ok {
+			continue
+		}
+		seen[pkg.ImportPath] = struct{}{}
+		importPaths = append(importPaths, pkg.ImportPath)
+	}
+	sort.Strings(importPaths)
+	coverPkg := strings.Join(importPaths, ",")
+	if len(coverPkg) > maxCoverPackageArgument {
+		return "", fmt.Errorf(
+			"covergate: -coverpkg argument is %d bytes, exceeds limit %d; refusing to drop selected packages",
+			len(coverPkg), maxCoverPackageArgument,
+		)
+	}
+	return coverPkg, nil
+}
+
+func validCoverImportPath(importPath string) bool {
+	if importPath == "" {
+		return false
+	}
+	if strings.TrimSpace(importPath) != importPath {
+		return false
+	}
+	if strings.Contains(importPath, "...") {
+		return false
+	}
+	if strings.ContainsAny(importPath, " \t\r\n!\"#$%&'()*,:;<=>?[\\]^`{|}@") {
+		return false
+	}
+	if _, reserved := reservedCoverPatternTokens[importPath]; reserved {
+		return false
+	}
+	for _, segment := range strings.Split(importPath, "/") {
+		if segment == "" {
+			return false
+		}
+		if segment == "." {
+			return false
+		}
+		if segment == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 func collectStatements(set SourceSet, work string) ([]Statement, map[string]uint64, TestExecution, error) {
 
 	profile := filepath.Join(work, "statements.cover")
@@ -269,11 +341,15 @@ func collectStatements(set SourceSet, work string) ([]Statement, map[string]uint
 		return nil, nil, TestExecution{}, fmt.Errorf("covergate: create statement GOTMPDIR: %w", err)
 	}
 	defer os.RemoveAll(goTmp)
+	coverPkg, err := statementCoverPackages(set)
+	if err != nil {
+		return nil, nil, TestExecution{}, err
+	}
 	env := setEnvironment(set.buildEnvironment(), "GOFLAGS", statementGoFlags)
 	env = setEnvironment(env, "GOTMPDIR", goTmp)
 	args := []string{
 		"test", "-json", "-count=1", "-work",
-		"-covermode=atomic", "-coverpkg=./...",
+		"-covermode=atomic", "-coverpkg=" + coverPkg,
 		"-coverprofile=" + profile,
 		"./...",
 	}
@@ -582,11 +658,43 @@ func parseTestExecution(output string) (TestExecution, error) {
 	}, nil
 }
 
-func verifySourceDigests(set SourceSet) error {
-	for _, source := range set.Sources {
-		digest, err := fileDigest(filepath.Join(set.Module.Root, filepath.FromSlash(source.Path)))
-		if err != nil {
-			return fmt.Errorf("covergate: re-digest %s: %w", source.Path, err)
+// verifySourceSelection re-runs the frozen production selection after both
+// measurements and compares packages, source paths, and digests with the
+// original selection so added or removed packages/files fail closed.
+func verifySourceSelection(set SourceSet) error {
+	current, _, err := selectProduction(set.Module.Root, set.Module.Path, set.buildEnvironment(), true)
+	if err != nil {
+		return fmt.Errorf("covergate: re-select production sources after measurement: %w", redactError(err, set.secrets))
+	}
+	if err := sameProductionSet(set, current); err != nil {
+		return fmt.Errorf("covergate: production source selection changed during collection: %w", err)
+	}
+	if err := verifySelectedSourceDigests(set, current); err != nil {
+		return err
+	}
+	probeEnv := setEnvironment(set.buildEnvironment(), "CGO_ENABLED", "1")
+	probed, cgoFiles, err := selectProduction(set.Module.Root, set.Module.Path, probeEnv, false)
+	if err != nil {
+		return fmt.Errorf("covergate: re-select cgo probe after measurement: %w", redactError(err, set.secrets))
+	}
+	if len(cgoFiles) > 0 {
+		return fmt.Errorf("covergate: production source selection changed during collection: cgo files %v", cgoFiles)
+	}
+	if err := sameProductionSet(current, probed); err != nil {
+		return fmt.Errorf("covergate: production source selection changed during collection: %w", err)
+	}
+	return verifySelectedSourceDigests(set, probed)
+}
+
+func verifySelectedSourceDigests(expected, current SourceSet) error {
+	digests := make(map[string]string, len(current.Sources))
+	for _, source := range current.Sources {
+		digests[source.Path] = source.Digest
+	}
+	for _, source := range expected.Sources {
+		digest, ok := digests[source.Path]
+		if !ok {
+			return fmt.Errorf("covergate: source %s disappeared during collection", source.Path)
 		}
 		if digest != source.Digest {
 			return fmt.Errorf("covergate: source %s changed during collection", source.Path)

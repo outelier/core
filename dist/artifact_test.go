@@ -1,6 +1,7 @@
 package dist
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,16 @@ func TestValidateNameRules(t *testing.T) {
 	}
 	if foldName("Straße") != foldName("straße") || foldName("K") != foldName("K") {
 		t.Fatal("foldName does not apply Unicode simple case folding")
+	}
+}
+
+func TestArchiveNamesRejectUnicodeNormalizationCollisions(t *testing.T) {
+	var paths archivePathSet
+	if err := paths.add("café.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := paths.add("cafe\u0301.txt"); err == nil {
+		t.Fatal("canonically equivalent archive names were accepted")
 	}
 }
 
@@ -137,6 +148,86 @@ func TestValidateManifestRules(t *testing.T) {
 	*artifactBad.Artifacts[0].OS = ""
 	if err := validateManifest(artifactBad); err == nil {
 		t.Fatal("manifest accepted an empty platform value")
+	}
+}
+
+func TestManifestCodecsRejectUnicodeNormalizationCollisions(t *testing.T) {
+	cases := []struct {
+		name   string
+		first  string
+		second string
+	}{
+		{"composed_decomposed", "café.txt", "cafe\u0301.txt"},
+		{"casefold_composed_decomposed", "CAFÉ.txt", "cafe\u0301.txt"},
+		{"multi_mark_composed_decomposed", "Ångström.txt", "A\u030Angstro\u0308m.txt"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := Manifest{SchemaVersion: 1, Version: "1.0.0", Artifacts: []Artifact{
+				{Name: tc.first, Path: "dist/" + tc.first, Format: "raw", SHA256: strings.Repeat("a", 64)},
+				{Name: tc.second, Path: "dist/" + tc.second, Format: "raw", SHA256: strings.Repeat("b", 64)},
+			}}
+			var output strings.Builder
+			if err := WriteManifest(&output, manifest); err == nil {
+				t.Fatalf("WriteManifest accepted %q and %q", tc.first, tc.second)
+			}
+			if output.Len() != 0 {
+				t.Fatalf("writer received %d bytes before collision validation", output.Len())
+			}
+			raw, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ReadManifest(strings.NewReader(string(raw))); err == nil {
+				t.Fatalf("ReadManifest accepted %q and %q", tc.first, tc.second)
+			}
+		})
+	}
+}
+
+func TestManifestCodecsAllowUnicodeNormalizationDistinctNames(t *testing.T) {
+	names := []string{
+		"café.txt",
+		"cafe.txt",
+		"cafè.txt",
+		"cafe\u0301.log",
+		"Ångström.txt",
+		"Angstrom.txt",
+		"A\u030Angstro\u0308m.log",
+	}
+	artifacts := make([]Artifact, len(names))
+	for i, name := range names {
+		artifacts[i] = Artifact{
+			Name:   name,
+			Path:   "dist/" + name,
+			Format: "raw",
+			SHA256: strings.Repeat("abcdef0123456789"[i:i+1], 64),
+			Size:   int64(i),
+		}
+	}
+	manifest := Manifest{SchemaVersion: 1, Version: "1.0.0", Artifacts: artifacts}
+	var output strings.Builder
+	if err := WriteManifest(&output, manifest); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadManifest(strings.NewReader(output.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Artifacts) != len(names) {
+		t.Fatalf("round trip artifact count = %d, want %d", len(got.Artifacts), len(names))
+	}
+	seen := make(map[string]bool, len(names))
+	for _, artifact := range got.Artifacts {
+		seen[artifact.Name] = true
+		if artifact.Path != "dist/"+artifact.Name {
+			t.Fatalf("artifact path = %q, want %q", artifact.Path, "dist/"+artifact.Name)
+		}
+	}
+	for _, name := range names {
+		if !seen[name] {
+			t.Fatalf("manifest is missing %q", name)
+		}
 	}
 }
 

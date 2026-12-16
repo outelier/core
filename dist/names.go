@@ -2,9 +2,12 @@ package dist
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 const maxArchiveEntries = 10000
@@ -50,7 +53,7 @@ func validateSlashPath(name string) error {
 
 func foldName(name string) string {
 	var b strings.Builder
-	for _, r := range name {
+	for _, r := range norm.NFD.String(name) {
 		fold := r
 		for next := unicode.SimpleFold(fold); next != r; next = unicode.SimpleFold(next) {
 			if next < fold {
@@ -59,7 +62,41 @@ func foldName(name string) string {
 		}
 		b.WriteRune(fold)
 	}
-	return b.String()
+	return norm.NFD.String(b.String())
+}
+
+type archivePathSet struct {
+	names map[string]string
+	keys  []string
+}
+
+func (s *archivePathSet) add(name string) error {
+	if s.names == nil {
+		s.names = make(map[string]string)
+	}
+	key := foldName(name)
+	if _, ok := s.names[key]; ok {
+		return fmt.Errorf("duplicate archive name %q", name)
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] != '/' {
+			continue
+		}
+		if conflict, ok := s.names[key[:i]]; ok {
+			return fmt.Errorf("archive name %q conflicts with %q", name, conflict)
+		}
+	}
+	prefix := key + "/"
+	pos := sort.SearchStrings(s.keys, prefix)
+	if pos < len(s.keys) && strings.HasPrefix(s.keys[pos], prefix) {
+		return fmt.Errorf("archive name %q conflicts with %q", name, s.names[s.keys[pos]])
+	}
+	s.names[key] = name
+	insert := sort.SearchStrings(s.keys, key)
+	s.keys = append(s.keys, "")
+	copy(s.keys[insert+1:], s.keys[insert:])
+	s.keys[insert] = key
+	return nil
 }
 
 func validateHash(hash string) error {

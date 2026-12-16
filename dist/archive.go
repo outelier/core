@@ -74,17 +74,15 @@ func prepareArchiveFiles(files []InputFile) ([]archiveEntry, error) {
 		return nil, fmt.Errorf("archive has too many entries")
 	}
 	entries := make([]archiveEntry, 0, len(files))
-	seen := make(map[string]struct{}, len(files))
+	paths := archivePathSet{keys: make([]string, 0, len(files))}
 	var total int64
 	for _, file := range files {
 		if err := validateSlashPath(file.Name); err != nil {
 			return nil, err
 		}
-		key := foldName(file.Name)
-		if _, ok := seen[key]; ok {
-			return nil, fmt.Errorf("duplicate archive name %q", file.Name)
+		if err := paths.add(file.Name); err != nil {
+			return nil, err
 		}
-		seen[key] = struct{}{}
 
 		info, err := archiveSourceInfo(file.Source)
 		if err != nil {

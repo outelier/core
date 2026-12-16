@@ -159,6 +159,74 @@ func TestChecksumsRejectNestedCaseFoldCollisions(t *testing.T) {
 	}
 }
 
+func TestChecksumsRejectUnicodeNormalizationCollisions(t *testing.T) {
+	cases := []struct {
+		name   string
+		first  string
+		second string
+	}{
+		{"composed_decomposed", "café.txt", "cafe\u0301.txt"},
+		{"casefold_composed_decomposed", "CAFÉ.txt", "cafe\u0301.txt"},
+		{"multi_mark_composed_decomposed", "Ångström.txt", "A\u030Angstro\u0308m.txt"},
+		{"nested_composed_decomposed", "dir/café.txt", "dir/cafe\u0301.txt"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			artifacts := []Artifact{
+				{Name: tc.first, SHA256: strings.Repeat("a", 64)},
+				{Name: tc.second, SHA256: strings.Repeat("b", 64)},
+			}
+			var output bytes.Buffer
+			if err := WriteChecksums(&output, artifacts); err == nil {
+				t.Fatalf("WriteChecksums accepted %q and %q", tc.first, tc.second)
+			}
+			if output.Len() != 0 {
+				t.Fatalf("writer received %d bytes before collision validation", output.Len())
+			}
+			first, second := tc.first, tc.second
+			if first > second {
+				first, second = second, first
+			}
+			input := strings.Repeat("a", 64) + "  " + first + "\n" + strings.Repeat("b", 64) + "  " + second + "\n"
+			if _, err := ReadChecksums(strings.NewReader(input)); err == nil {
+				t.Fatalf("ReadChecksums accepted %q and %q", tc.first, tc.second)
+			}
+		})
+	}
+}
+
+func TestChecksumsAllowUnicodeNormalizationDistinctNames(t *testing.T) {
+	names := []string{
+		"café.txt",
+		"cafe.txt",
+		"cafè.txt",
+		"cafe\u0301.log",
+		"Ångström.txt",
+		"Angstrom.txt",
+		"A\u030Angstro\u0308m.log",
+	}
+	artifacts := make([]Artifact, len(names))
+	for i, name := range names {
+		artifacts[i] = Artifact{Name: name, SHA256: strings.Repeat("abcdef0123456789"[i:i+1], 64)}
+	}
+	var output bytes.Buffer
+	if err := WriteChecksums(&output, artifacts); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadChecksums(bytes.NewReader(output.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(names) {
+		t.Fatalf("round trip size = %d, want %d", len(got), len(names))
+	}
+	for _, artifact := range artifacts {
+		if got[artifact.Name] != artifact.SHA256 {
+			t.Fatalf("round trip %q = %q, want %q", artifact.Name, got[artifact.Name], artifact.SHA256)
+		}
+	}
+}
+
 func TestChecksumsAllowInteriorSpaces(t *testing.T) {
 	name := "file with two  spaces.txt"
 	artifact := Artifact{Name: name, SHA256: strings.Repeat("a", 64)}

@@ -15,7 +15,11 @@ loop entry and exit, and each switch, type-switch, and select alternative. The
 inventory is derived from the production sources selected by the Go build
 context, never from hit data. `_test.go` files and test-only helper packages stay
 out of the denominator; a package that contains production code is production
-even when its directory looks like a test helper.
+even when its directory looks like a test helper. Statement instrumentation uses
+the exact selected package import paths, so a module cache inside the checkout
+is not mistaken for production source. The collector rejects package paths that
+Go would interpret as patterns and fails closed if the comma-separated
+`-coverpkg` argument exceeds 16,384 bytes.
 
 Because the denominator is fixed before measurement, changing test order or
 adding hits cannot move a target. A newly selected decision, a removed report,
@@ -51,8 +55,10 @@ skipped, or rounded.
 Measurement uses `CGO_ENABLED=0` so the gate does not require a C compiler.
 A second `CGO_ENABLED=1` `go list` probe is detection-only: it parses the source
 selection and fails closed if enabling cgo would add CgoFiles or otherwise change
-the selected production set. It never compiles or runs cgo code. This keeps the
-denominator identical on hosts and CI runners that have different C toolchains.
+the selected production set. It never compiles or runs cgo code. After measurement,
+both selections are checked again so changes during the run fail closed. This
+keeps the denominator identical on hosts and CI runners that have different C
+toolchains.
 
 The collector also freezes `GOFLAGS`, `GOWORK`, `GO111MODULE`, `GOOS`,
 `GOARCH`, toolchain/experiment overrides, and the coverage hit variables before

@@ -246,6 +246,155 @@ func TestPackageRejectsUnsafeNamesAndCollisions(t *testing.T) {
 	}
 }
 
+func TestPackageRejectsAncestorConflicts(t *testing.T) {
+	root := t.TempDir()
+	writeArchiveSource(t, root, "first", "first")
+	writeArchiveSource(t, root, "second", "second")
+	firstSource := filepath.Join(root, "first")
+	secondSource := filepath.Join(root, "second")
+	cases := []struct {
+		name   string
+		first  string
+		second string
+	}{
+		{"file_then_descendant", "a", "a/b"},
+		{"descendant_then_file", "a/b", "a"},
+		{"file_then_folded_descendant", "a", "A/b"},
+		{"descendant_then_folded_file", "a/b", "A"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := []InputFile{
+				{Source: firstSource, Name: tc.first, Mode: 0o644},
+				{Source: secondSource, Name: tc.second, Mode: 0o644},
+			}
+			writers := []struct {
+				name  string
+				write func(string, []InputFile) error
+				dst   string
+			}{
+				{"tar.gz", PackageTarGz, filepath.Join(root, tc.name+".tar.gz")},
+				{"zip", PackageZip, filepath.Join(root, tc.name+".zip")},
+			}
+			for _, writer := range writers {
+				if err := writer.write(writer.dst, files); err == nil {
+					t.Fatalf("Package%s accepted %q and %q", writer.name, tc.first, tc.second)
+				}
+				if _, err := os.Stat(writer.dst); !os.IsNotExist(err) {
+					t.Fatalf("Package%s destination after failure: %v", writer.name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPackageRejectsUnicodeNormalizationCollisionsAndConflicts(t *testing.T) {
+	root := t.TempDir()
+	writeArchiveSource(t, root, "source", "data")
+	source := filepath.Join(root, "source")
+	cases := []struct {
+		name  string
+		first string
+		last  string
+	}{
+		{"composed_decomposed", "café.txt", "cafe\u0301.txt"},
+		{"decomposed_composed", "cafe\u0301.txt", "café.txt"},
+		{"casefold_composed_decomposed", "CAFÉ.txt", "cafe\u0301.txt"},
+		{"multi_mark_composed_decomposed", "Ångström.txt", "A\u030Angstro\u0308m.txt"},
+		{"parent_file_then_decomposed_descendant", "café", "cafe\u0301/x"},
+		{"parent_decomposed_descendant_then_file", "cafe\u0301/x", "café"},
+		{"parent_casefold_composed_then_decomposed_descendant", "CAFÉ", "cafe\u0301/x"},
+		{"parent_decomposed_descendant_then_casefold_composed", "café/x", "CAFE\u0301"},
+	}
+	writers := []struct {
+		name  string
+		write func(string, []InputFile) error
+		ext   string
+	}{
+		{"TarGz", PackageTarGz, ".tar.gz"},
+		{"Zip", PackageZip, ".zip"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := []InputFile{
+				{Source: source, Name: tc.first, Mode: 0o644},
+				{Source: source, Name: tc.last, Mode: 0o644},
+			}
+			for _, writer := range writers {
+				dst := filepath.Join(root, tc.name+writer.ext)
+				if err := writer.write(dst, files); err == nil {
+					t.Fatalf("Package%s accepted %q and %q", writer.name, tc.first, tc.last)
+				}
+				if _, err := os.Stat(dst); !os.IsNotExist(err) {
+					t.Fatalf("Package%s destination after failure: %v", writer.name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPackageAllowsUnicodeNormalizationDistinctNames(t *testing.T) {
+	root := t.TempDir()
+	writeArchiveSource(t, root, "source", "data")
+	source := filepath.Join(root, "source")
+	names := []string{
+		"café.txt",
+		"cafe.txt",
+		"cafè.txt",
+		"cafe\u0301.log",
+		"Ångström.txt",
+		"Angstrom.txt",
+		"A\u030Angstro\u0308m.log",
+	}
+	files := make([]InputFile, len(names))
+	for i, name := range names {
+		files[i] = InputFile{Source: source, Name: name, Mode: 0o644}
+	}
+
+	tarPath := filepath.Join(root, "distinct.tar.gz")
+	if err := PackageTarGz(tarPath, files); err != nil {
+		t.Fatal(err)
+	}
+	tarNames := make(map[string]bool, len(names))
+	err := WalkTarGz(bytes.NewReader(readArchiveBytes(t, tarPath)), func(name string, _ fs.FileMode, _ io.Reader) error {
+		tarNames[name] = true
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tarNames) != len(names) {
+		t.Fatalf("tar names = %#v, want %d distinct names", tarNames, len(names))
+	}
+	for _, name := range names {
+		if !tarNames[name] {
+			t.Fatalf("tar archive is missing %q", name)
+		}
+	}
+
+	zipPath := filepath.Join(root, "distinct.zip")
+	if err := PackageZip(zipPath, files); err != nil {
+		t.Fatal(err)
+	}
+	zipBytes := readArchiveBytes(t, zipPath)
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zipNames := make(map[string]bool, len(names))
+	for _, file := range zr.File {
+		zipNames[file.Name] = true
+	}
+	if len(zipNames) != len(names) {
+		t.Fatalf("zip names = %#v, want %d distinct names", zipNames, len(names))
+	}
+	for _, name := range names {
+		if !zipNames[name] {
+			t.Fatalf("zip archive is missing %q", name)
+		}
+	}
+}
+
 func TestPackageRejectsMaxEntriesBeforeReading(t *testing.T) {
 	root := t.TempDir()
 	files := make([]InputFile, maxArchiveEntries+1)

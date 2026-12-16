@@ -43,7 +43,7 @@ func (s Statement) validate() error {
 
 // ParseStatementProfile parses an atomic Go coverage profile into the fixed
 // statement-block denominator and its observed counts. It merges duplicate
-// blocks produced when -coverpkg=./... instruments a package into more than one
+// blocks produced when -coverpkg instruments a package into more than one
 // test binary, ignores zero-statement blocks, and rejects sources outside the
 // selected production set. Counts are hit data; the returned Statement list
 // does not depend on them.

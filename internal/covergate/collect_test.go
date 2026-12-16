@@ -734,13 +734,186 @@ func TestCollectStatementsCleansOwnedGOTMPDIROnFailure(t *testing.T) {
 	root := fixtureModule(t)
 	writeTestFile(t, root, "plain.go", "package sample\n\nfunc F() {}\n")
 	writeTestFile(t, root, "plain_test.go", "package sample\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { t.Fatal(\"forced failure\") }\n")
+	set, err := SelectSources(root, nil)
+	if err != nil {
+		t.Fatalf("SelectSources: %v", err)
+	}
 	work := t.TempDir()
-	set := SourceSet{Module: ModuleInfo{Root: root}}
 	if _, _, _, err := collectStatements(set, work); err == nil {
 		t.Fatal("collectStatements accepted a failing test run")
 	}
 	if _, err := os.Stat(filepath.Join(work, "gotmp-statement")); !os.IsNotExist(err) {
 		t.Fatalf("owned GOTMPDIR survived a failing statement run: %v", err)
+	}
+}
+
+func nestedModuleCacheFixture(t *testing.T) string {
+	t.Helper()
+	root := fixtureModule(t)
+	writeTestFile(t, root, "go.mod", `module example.com/fixture
+
+go 1.27.5
+
+require example.com/dep v1.0.0
+
+replace example.com/dep v1.0.0 => ./.module-cache/example.com/dep@v1.0.0
+`)
+	depDir := ".module-cache/example.com/dep@v1.0.0"
+	writeTestFile(t, root, depDir+"/go.mod", "module example.com/dep\n\ngo 1.27.5\n")
+	writeTestFile(t, root, depDir+"/dep.go", `package dep
+
+func Value() int {
+	return 1
+}
+`)
+	writeTestFile(t, root, "inner/inner.go", `package inner
+
+import "example.com/dep"
+
+func Value() int {
+	return dep.Value()
+}
+`)
+	writeTestFile(t, root, "lib.go", `package sample
+
+import "example.com/fixture/inner"
+
+func Value() int {
+	return inner.Value()
+}
+`)
+	writeTestFile(t, root, "lib_test.go", `package sample_test
+
+import (
+	"testing"
+
+	fixture "example.com/fixture"
+	"example.com/fixture/inner"
+)
+
+func TestValue(t *testing.T) {
+	if fixture.Value() != 1 || inner.Value() != 1 {
+		t.Fatal("bad value")
+	}
+}
+`)
+	return root
+}
+
+func TestCollectStatementCoverPkgUsesSelectedPackagesOnly(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := nestedModuleCacheFixture(t)
+	t.Setenv("GOMODCACHE", filepath.Join(root, ".module-cache"))
+	set, err := SelectSources(root, nil)
+	if err != nil {
+		t.Fatalf("SelectSources: %v", err)
+	}
+	if len(set.Packages) != 2 ||
+		set.Packages[0].ImportPath != "example.com/fixture" ||
+		set.Packages[1].ImportPath != "example.com/fixture/inner" {
+		t.Fatalf("selected packages = %+v, want fixture and fixture/inner", set.Packages)
+	}
+
+	oldProfile := filepath.Join(t.TempDir(), "old.cover")
+	oldEnv := setEnvironment(set.buildEnvironment(), "GOFLAGS", statementGoFlags)
+	oldEnv = setEnvironment(oldEnv, "GOTMPDIR", t.TempDir())
+	if out, err := runGo(root, oldEnv, "test", "-count=1", "-covermode=atomic", "-coverpkg=./...", "-coverprofile="+oldProfile, "./..."); err != nil {
+		t.Fatalf("old go test: %v\n%s", err, out)
+	}
+	oldData, err := os.ReadFile(oldProfile)
+	if err != nil {
+		t.Fatalf("read old profile: %v", err)
+	}
+	if !strings.Contains(string(oldData), "example.com/dep/dep.go") {
+		t.Fatalf("old -coverpkg=./... did not instrument the nested module cache:\n%s", oldData)
+	}
+	if _, _, err := ParseStatementProfile(oldData, set); err == nil || !strings.Contains(err.Error(), "unknown source") {
+		t.Fatalf("old profile error = %v, want unknown source", err)
+	}
+
+	inv, rep := mustCollect(t, root, t.TempDir())
+	var sourcePaths []string
+	for _, source := range inv.Sources {
+		sourcePaths = append(sourcePaths, source.Path)
+	}
+	if strings.Join(sourcePaths, ",") != "inner/inner.go,lib.go" {
+		t.Fatalf("inventory sources = %v, want inner/inner.go,lib.go", sourcePaths)
+	}
+	blockFiles := make(map[string]int)
+	for _, block := range inv.Statements {
+		if rep.Statements.Hits[block.ID()] == 0 {
+			t.Fatalf("production block has no positive hit: %+v", block)
+		}
+		blockFiles[block.File]++
+	}
+	for _, file := range []string{"inner/inner.go", "lib.go"} {
+		if blockFiles[file] == 0 {
+			t.Fatalf("no production blocks recorded for %s: %v", file, blockFiles)
+		}
+	}
+	if rep.Statements.Covered != rep.Statements.Total || rep.Statements.Total == 0 {
+		t.Fatalf("statement coverage = %d/%d", rep.Statements.Covered, rep.Statements.Total)
+	}
+	unexpected := []byte("mode: atomic\nexample.com/dep/dep.go:3.1,3.2 1 1\n")
+	if _, _, err := ParseStatementProfile(unexpected, set); err == nil || !strings.Contains(err.Error(), "unknown source") {
+		t.Fatalf("unexpected dependency source error = %v, want unknown source", err)
+	}
+}
+
+func TestCollectStatementsRejectsSourceSetChangedAfterMeasurement(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate string
+	}{
+		{
+			name: "added source file",
+			mutate: `if err := os.WriteFile(filepath.Join(".", "extra.go"), []byte("package sample\n\nfunc Extra() int { return 2 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}`,
+		},
+		{
+			name: "added cgo-gated source",
+			mutate: `if err := os.WriteFile(filepath.Join(".", "cgo_only.go"), []byte("//go:build cgo\n\npackage sample\n\nfunc CgoOnly() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}`,
+		},
+		{
+			name: "added package",
+			mutate: `if err := os.MkdirAll("extra", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join("extra", "extra.go"), []byte("package extra\n\nfunc Extra() int { return 2 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITHUB_SHA", "")
+			root := fixtureModule(t)
+			writeTestFile(t, root, "lib.go", "package sample\n\nfunc Value() int { return 1 }\n")
+			writeTestFile(t, root, "lib_test.go", `package sample
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestValue(t *testing.T) {
+	if Value() != 1 {
+		t.Fatal("bad value")
+	}
+	if os.Getenv("COVERGATE_HITS_DIR") == "" {
+		`+tc.mutate+`
+	}
+}
+`)
+			err := Collect(Options{Dir: root, Out: t.TempDir()})
+			if err == nil || !strings.Contains(err.Error(), "changed during collection") {
+				t.Fatalf("Collect error = %v, want changed during collection", err)
+			}
+		})
 	}
 }
 
@@ -828,15 +1001,6 @@ func TestEdgeChild(t *testing.T) {
 	}
 }
 
-func cliCoverageDigest(t *testing.T, path string) string {
-	t.Helper()
-	digest, err := fileDigest(path)
-	if err != nil {
-		t.Fatalf("fileDigest(%s): %v", path, err)
-	}
-	return digest
-}
-
 func TestParseWorkDirRejectsUnusableRecords(t *testing.T) {
 	owned := t.TempDir()
 	inside := filepath.Join(owned, "go-build")
@@ -920,29 +1084,45 @@ func TestParseTestExecutionRecords(t *testing.T) {
 }
 
 func TestVerifySourceDigestsDetectsChanges(t *testing.T) {
-	root := t.TempDir()
-	path := writeTestFile(t, root, "lib.go", "package lib\n")
-	digest := cliCoverageDigest(t, path)
+	digest := "sha256:current"
 	tests := []struct {
-		name    string
-		sources []SourceFile
-		wantErr string
+		name     string
+		expected []SourceFile
+		current  []SourceFile
+		wantErr  string
 	}{
-		{name: "unchanged", sources: []SourceFile{{Path: "lib.go", Digest: digest}}},
-		{name: "changed", sources: []SourceFile{{Path: "lib.go", Digest: "sha256:deadbeef"}}, wantErr: "changed during collection"},
-		{name: "removed", sources: []SourceFile{{Path: "gone.go", Digest: digest}}, wantErr: "re-digest"},
+		{
+			name:     "unchanged",
+			expected: []SourceFile{{Path: "lib.go", Digest: digest}},
+			current:  []SourceFile{{Path: "lib.go", Digest: digest}},
+		},
+		{
+			name:     "changed",
+			expected: []SourceFile{{Path: "lib.go", Digest: "sha256:deadbeef"}},
+			current:  []SourceFile{{Path: "lib.go", Digest: digest}},
+			wantErr:  "changed during collection",
+		},
+		{
+			name:     "removed",
+			expected: []SourceFile{{Path: "gone.go", Digest: digest}},
+			current:  []SourceFile{{Path: "lib.go", Digest: digest}},
+			wantErr:  "disappeared during collection",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := verifySourceDigests(SourceSet{Module: ModuleInfo{Root: root}, Sources: tt.sources})
+			err := verifySelectedSourceDigests(
+				SourceSet{Sources: tt.expected},
+				SourceSet{Sources: tt.current},
+			)
 			if tt.wantErr == "" {
 				if err != nil {
-					t.Fatalf("verifySourceDigests: %v", err)
+					t.Fatalf("verifySelectedSourceDigests: %v", err)
 				}
 				return
 			}
 			if err == nil {
-				t.Fatal("verifySourceDigests accepted a changed source set")
+				t.Fatal("verifySelectedSourceDigests accepted a changed source set")
 			}
 			if !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("error = %v, want substring %q", err, tt.wantErr)
@@ -1241,6 +1421,131 @@ func TestCliCoverageGitIgnoresHostConfig(t *testing.T) {
 	root := t.TempDir()
 	writeTestFile(t, root, "seed.txt", "seed\n")
 	cliCoverageInitRepo(t, root)
+}
+
+func TestStatementCoverPackagesSelectsExactSortedUniquePaths(t *testing.T) {
+	set := SourceSet{Packages: []PackageInfo{
+		{ImportPath: "example.com/fixture/z", Package: "z", Dir: "z"},
+		{ImportPath: "example.com/fixture/a", Package: "a", Dir: "a"},
+		{ImportPath: "example.com/fixture/z", Package: "z", Dir: "z"},
+	}}
+	got, err := statementCoverPackages(set)
+	if err != nil {
+		t.Fatalf("statementCoverPackages: %v", err)
+	}
+	if got != "example.com/fixture/a,example.com/fixture/z" {
+		t.Fatalf("coverpkg = %q, want sorted unique exact import paths", got)
+	}
+}
+
+func TestStatementCoverPackagesRejectsEmptyAndInvalidPaths(t *testing.T) {
+	if _, err := statementCoverPackages(SourceSet{}); err == nil || !strings.Contains(err.Error(), "at least one selected package") {
+		t.Fatalf("empty package set error = %v", err)
+	}
+	for _, importPath := range []string{
+		"",
+		" example.com/fixture",
+		"example.com/fixture ",
+		"example.com/fixture/a,b",
+		"example.com/fixture/a b",
+		"example.com/fixture/a\nb",
+		"example.com/fixture/a\"b",
+		"example.com/fixture/a\\b",
+		"example.com/fixture/...",
+		"all",
+		"std",
+		"cmd",
+		"tool",
+		"work",
+		".",
+		"..",
+		"./...",
+		"../...",
+		"./fixture",
+		"../fixture",
+		"/fixture",
+		"example.com/fixture/",
+		"example.com//fixture",
+		"example.com/./fixture",
+		"example.com/../fixture",
+		"example.com/fixture*",
+		"example.com/fixture?",
+		"example.com/fixture[0]",
+		"example.com/fixture{a}",
+		"example.com/fixture@v1.0.0",
+		"example.com/fixture:1",
+		"C:/fixture",
+	} {
+		_, err := statementCoverPackages(SourceSet{Packages: []PackageInfo{{ImportPath: importPath}}})
+		if err == nil || !strings.Contains(err.Error(), "invalid selected package import path") {
+			t.Fatalf("invalid import path %q error = %v", importPath, err)
+		}
+	}
+}
+
+func TestStatementCoverPackagesEnforcesArgumentLengthLimit(t *testing.T) {
+	const limit = 16 * 1024
+	first := "example.com/a/" + strings.Repeat("a", 128)
+	secondPrefix := "example.com/b/"
+	atLimit := first + "," + secondPrefix + strings.Repeat("b", limit-len(first)-1-len(secondPrefix))
+	if len(atLimit) != limit {
+		t.Fatalf("fixture length = %d, want %d", len(atLimit), limit)
+	}
+	got, err := statementCoverPackages(SourceSet{Packages: []PackageInfo{
+		{ImportPath: first},
+		{ImportPath: strings.TrimPrefix(atLimit, first+",")},
+	}})
+	if err != nil || got != atLimit {
+		t.Fatalf("at-limit coverpkg = %d bytes, error = %v; want %d", len(got), err, limit)
+	}
+	overLimit := atLimit + "b"
+	_, err = statementCoverPackages(SourceSet{Packages: []PackageInfo{
+		{ImportPath: first},
+		{ImportPath: strings.TrimPrefix(overLimit, first+",")},
+	}})
+	if err == nil || !strings.Contains(err.Error(), "16384") {
+		t.Fatalf("over-limit error = %v, want limit 16384", err)
+	}
+}
+
+func TestVerifySourceSelectionRejectsUnselectableModule(t *testing.T) {
+	err := verifySourceSelection(SourceSet{
+		Module: ModuleInfo{Root: t.TempDir(), Path: "example.com/fixture"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "re-select production sources after measurement") {
+		t.Fatalf("verifySourceSelection error = %v, want re-select failure", err)
+	}
+}
+
+func TestVerifySourceSelectionRejectsCgoProbeChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{"cgo file", "package sample\nimport \"C\"\n", "cgo files"},
+		{"probe error", "//go:build cgo\n\npackage different\n", "re-select cgo probe"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fixtureModule(t)
+			writeTestFile(t, root, "lib.go", "package sample\n")
+			set, err := SelectSources(root, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, root, "cgo_only.go", tc.content)
+			if err := verifySourceSelection(set); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("verifySourceSelection error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCollectStatementsRejectsEmptyPackageSet(t *testing.T) {
+	_, _, _, err := collectStatements(SourceSet{}, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "requires at least one selected package") {
+		t.Fatalf("empty package set error = %v", err)
+	}
 }
 
 func TestCollectStatementsRejectsUnusableWorkDirectory(t *testing.T) {
