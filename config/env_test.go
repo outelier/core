@@ -33,14 +33,6 @@ type envTaskDocument struct {
 	Plain   Node
 }
 
-type envFieldSample struct {
-	Tagged  Node `yaml:"tagged,omitempty"`
-	Plain   Node
-	Ignored Node `yaml:"-"`
-	hidden  Node
-	Other   string `yaml:"other"`
-}
-
 func resolveEnvNode(node *Node) (map[string]string, error) {
 	env, err := ParseEnv(node)
 	if err != nil {
@@ -891,7 +883,7 @@ func TestParseEnvRejectsCyclicMergeAliases(t *testing.T) {
 	mapping := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	mapping.Content = []*yaml.Node{
 		mergeKey(),
-		&yaml.Node{Kind: yaml.AliasNode, Alias: mapping},
+		{Kind: yaml.AliasNode, Alias: mapping},
 	}
 	if _, err := ParseEnv(mapping); !errors.Is(err, errEnvAliasCycle) {
 		t.Fatalf("mapping merge cycle error = %v, want cyclic", err)
@@ -1029,7 +1021,10 @@ func TestDecodeEnvAdditionalBranches(t *testing.T) {
 		}
 	})
 	t.Run("ignored only struct", func(t *testing.T) {
-		if _, err := Decode[envOnlyIgnoredConfig]([]byte("name: x\n"), func(envOnlyIgnoredConfig) error { return nil }); err != nil {
+		if _, err := Decode[envOnlyIgnoredConfig]([]byte("name: x\n"), func(value envOnlyIgnoredConfig) error {
+			_, err := resolveEnvNode(&value.hidden)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 	})

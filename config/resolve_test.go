@@ -598,10 +598,10 @@ func TestSelectUnifiedSectionBranches(t *testing.T) {
 		Kind: yaml.MappingNode,
 		Tag:  "!!map",
 		Content: []*yaml.Node{
-			&yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}, str("sequence"),
-			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "1"}, str("int"),
+			{Kind: yaml.SequenceNode, Tag: "!!seq"}, str("sequence"),
+			{Kind: yaml.ScalarNode, Tag: "!!int", Value: "1"}, str("int"),
 			str("other"), str("other-value"),
-			str("outflow"), &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{str("version"), &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "1"}}},
+			str("outflow"), {Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{str("version"), {Kind: yaml.ScalarNode, Tag: "!!int", Value: "1"}}},
 		},
 	}
 	section, err := selectUnifiedSection(effective, "outflow")
@@ -692,7 +692,7 @@ func TestEffectiveMappingErrorBranches(t *testing.T) {
 				Tag:  "!!map",
 				Content: []*yaml.Node{
 					merge(),
-					&yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{unresolved, str("value")}},
+					{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{unresolved, str("value")}},
 				},
 			},
 		},
@@ -706,7 +706,7 @@ func TestEffectiveMappingErrorBranches(t *testing.T) {
 	}
 
 	cycle := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-	cycle.Content = []*yaml.Node{merge(), &yaml.Node{Kind: yaml.AliasNode, Alias: cycle}}
+	cycle.Content = []*yaml.Node{merge(), {Kind: yaml.AliasNode, Alias: cycle}}
 	if _, err := effectiveMapping(cycle); err == nil || !strings.Contains(err.Error(), "invalid configuration") {
 		t.Fatalf("cyclic merge error = %v", err)
 	}
@@ -721,7 +721,7 @@ func TestEffectiveMappingErrorBranches(t *testing.T) {
 		Tag:  "!!map",
 		Content: []*yaml.Node{
 			merge(),
-			&yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"},
+			{Kind: yaml.MappingNode, Tag: "!!map"},
 		},
 	})
 	if merged != nil || err == nil || !strings.Contains(err.Error(), "invalid configuration") {
@@ -775,7 +775,7 @@ func TestKeyIdentityAndScalarIdentityBranches(t *testing.T) {
 		return identity
 	}
 	cycle := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-	cycle.Content = []*yaml.Node{cycle, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "value"}}
+	cycle.Content = []*yaml.Node{cycle, {Kind: yaml.ScalarNode, Tag: "!!str", Value: "value"}}
 	if identity := identityOf(cycle); !strings.Contains(identity, "cycle:") {
 		t.Fatalf("cycle identity = %q", identity)
 	}
@@ -796,12 +796,12 @@ func TestKeyIdentityAndScalarIdentityBranches(t *testing.T) {
 	}
 
 	left := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
-		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "a"}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "1"},
-		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "b"}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "2"},
+		{Kind: yaml.ScalarNode, Tag: "!!str", Value: "a"}, {Kind: yaml.ScalarNode, Tag: "!!int", Value: "1"},
+		{Kind: yaml.ScalarNode, Tag: "!!str", Value: "b"}, {Kind: yaml.ScalarNode, Tag: "!!int", Value: "2"},
 	}}
 	right := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
-		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "b"}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "2"},
-		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "a"}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "1"},
+		{Kind: yaml.ScalarNode, Tag: "!!str", Value: "b"}, {Kind: yaml.ScalarNode, Tag: "!!int", Value: "2"},
+		{Kind: yaml.ScalarNode, Tag: "!!str", Value: "a"}, {Kind: yaml.ScalarNode, Tag: "!!int", Value: "1"},
 	}}
 	if identityOf(left) != identityOf(right) {
 		t.Fatalf("mapping order changed identity: %q != %q", identityOf(left), identityOf(right))
