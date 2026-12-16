@@ -83,6 +83,20 @@ func TestEnvOmittedProgrammaticAndResolve(t *testing.T) {
 	}
 }
 
+func TestEnvRejectsNULValues(t *testing.T) {
+	const secret = "private-value"
+	if _, err := NewEnv(map[string]string{"VALUE": secret + "\x00"}).Resolve(); err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("programmatic NUL value error = %v", err)
+	}
+	_, err := Decode[envDecodeConfig]([]byte("env: {VALUE: \"private-value\\0\"}\n"), func(value envDecodeConfig) error {
+		_, err := resolveEnvNode(&value.Env)
+		return err
+	})
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("decoded NUL value error = %v", err)
+	}
+}
+
 func TestEnvAllowsProductSpecificKeys(t *testing.T) {
 	want := map[string]string{"GIT_INDEX_FILE": "custom-index", "gIt_home": "custom-home"}
 	got, err := NewEnv(want).Resolve()

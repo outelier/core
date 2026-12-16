@@ -4,6 +4,7 @@ import (
 	"errors"
 	"regexp"
 	"sort"
+	"strings"
 
 	"go.yaml.in/yaml/v4"
 )
@@ -17,6 +18,7 @@ var (
 
 	errEnvKeyDuplicate    = errors.New("environment key is duplicated")
 	errEnvValueString     = errors.New("environment value must be a string")
+	errEnvValueNUL        = errors.New("environment value must not contain NUL")
 	errEnvAliasCycle      = errors.New("environment alias is cyclic")
 	errEnvAliasUnresolved = errors.New("environment alias is unresolved")
 	errEnvMergeDepth      = errors.New("environment merge depth exceeds limit")
@@ -53,9 +55,10 @@ func NewEnv(values map[string]string) Env {
 }
 
 // ParseEnv parses a raw YAML env node. A nil or zero node means env was
-// omitted and resolves to the zero Env. Any present node must be a string-only
-// mapping; aliases and mapping merge keys are resolved from the raw node.
-// Diagnostics never include environment keys or values.
+// omitted and resolves to the zero Env. Decode env into a Node value, not a
+// *Node field: YAML null and omission both decode to a nil pointer. Any present
+// node must be a string-only mapping; aliases and merge keys are resolved from
+// the raw node. Diagnostics never include environment keys or values.
 func ParseEnv(node *Node) (Env, error) {
 	if node == nil || node.IsZero() {
 		return Env{}, nil
@@ -78,7 +81,7 @@ func ParseEnv(node *Node) (Env, error) {
 	return Env{values: result}, nil
 }
 
-// Resolve validates the environment keys and returns a fresh map of string
+// Resolve validates the environment keys and values and returns a fresh map of string
 // overrides. Resolving an omitted env returns an empty map.
 func (e Env) Resolve() (map[string]string, error) {
 	keys := make([]string, 0, len(e.values))
@@ -90,6 +93,9 @@ func (e Env) Resolve() (map[string]string, error) {
 	for _, key := range keys {
 		if err := validateEnvKey(key); err != nil {
 			return nil, err
+		}
+		if strings.ContainsRune(e.values[key], '\x00') {
+			return nil, errEnvValueNUL
 		}
 		result[key] = e.values[key]
 	}
