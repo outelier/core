@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/outelier/core/config"
+	"github.com/outelier/core/lockx"
 )
 
 type openExclusive func(path string) (io.WriteCloser, error)
@@ -117,6 +118,9 @@ func runInit(inv Invocation, app App, open openExclusive) (int, error) {
 		}
 		return ExitOK, nil
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return ExitError, errors.New("cannot create starter configuration")
+	}
 	file, err := open(path)
 	if err != nil {
 		return ExitError, errors.New("cannot create starter configuration")
@@ -210,9 +214,16 @@ func mapError(err error) int {
 	if errors.As(err, &usage) {
 		return ExitUsage
 	}
+	if errors.Is(err, lockx.ErrHeld) {
+		return ExitLock
+	}
 	var recovery *RecoveryError
 	if errors.As(err, &recovery) {
 		return ExitRecovery
+	}
+	var coded *ExitCodeError
+	if errors.As(err, &coded) && coded != nil && coded.Err != nil && coded.Code > 0 && coded.Code <= 255 {
+		return coded.Code
 	}
 	return ExitError
 }

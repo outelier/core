@@ -174,6 +174,50 @@ func TestRunMergesEnv(t *testing.T) {
 	}
 }
 
+func TestRunUnsetsInheritedEnvBeforeOverrides(t *testing.T) {
+	t.Setenv("EXECX_REMOVE_TEST", "inherited")
+	var out bytes.Buffer
+	cmd := helperCommand("env-list", "EXECX_REMOVE_TEST")
+	cmd.UnsetEnv = []string{"EXECX_REMOVE_TEST"}
+	if err := Run(context.Background(), cmd, Streams{Out: &out}); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "" {
+		t.Fatalf("removed environment entry = %q", out.String())
+	}
+	cmd.Env = append(cmd.Env, "EXECX_REMOVE_TEST=override")
+	if err := Run(context.Background(), cmd, Streams{Out: &out}); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "override\n" {
+		t.Fatalf("overridden environment entry = %q", out.String())
+	}
+}
+
+func TestWithoutEnvKeyMatching(t *testing.T) {
+	inherited := []string{"Path=old", "OTHER=kept", "=C:=C:\\work", "MALFORMED"}
+	for _, tt := range []struct {
+		name            string
+		caseInsensitive bool
+		want            []string
+	}{
+		{"case-sensitive", false, inherited},
+		{"case-insensitive", true, []string{"OTHER=kept", "=C:=C:\\work", "MALFORMED"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := withoutEnv(inherited, []string{"PATH"}, tt.caseInsensitive)
+			if err != nil || !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("environment = %#v, error = %v; want %#v", got, err, tt.want)
+			}
+		})
+	}
+	for _, name := range []string{"", "BAD=KEY", "BAD\x00KEY"} {
+		if _, err := withoutEnv(inherited, []string{name}, false); !errors.Is(err, ErrInvalidEnv) {
+			t.Fatalf("name %q error = %v, want ErrInvalidEnv", name, err)
+		}
+	}
+}
+
 func TestRunMergesEnvCaseInsensitiveWindows(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows environment semantics")
@@ -193,6 +237,9 @@ func TestRunMergesEnvCaseInsensitiveWindows(t *testing.T) {
 func TestRunRejectsInvalidEnv(t *testing.T) {
 	if err := Run(context.Background(), Command{Argv: []string{"not-used"}, Env: []string{"BROKEN"}}, Streams{}); !errors.Is(err, ErrInvalidEnv) {
 		t.Fatalf("error = %v, want ErrInvalidEnv", err)
+	}
+	if err := Run(context.Background(), Command{Argv: []string{"not-used"}, UnsetEnv: []string{"BAD=NAME"}}, Streams{}); !errors.Is(err, ErrInvalidEnv) {
+		t.Fatalf("invalid removal error = %v, want ErrInvalidEnv", err)
 	}
 }
 

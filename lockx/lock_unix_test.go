@@ -3,45 +3,22 @@
 package lockx
 
 import (
-	"bufio"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 )
 
 func TestLockxUnixUsesFlock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lease.lock")
-	cmd := helperCommand(t, path, "hold")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || strings.TrimSpace(line) != "ready" {
-		t.Fatalf("helper readiness = %q, %v", line, err)
-	}
-	closer, err := Acquire(path)
+	h := startHolder(t, path, "hold", "outflow hooks")
+	closer, err := Acquire(path, "outflow run-on-staged")
 	if !errors.Is(err, ErrHeld) || closer != nil {
 		t.Fatalf("contending acquire result = %v, %v", closer, err)
 	}
-	if _, err := stdin.Write([]byte("release\n")); err != nil {
-		t.Fatal(err)
-	}
-	if err := stdin.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatal(err)
-	}
+	h.release(t)
 }
 
 func TestMapUnixLockError(t *testing.T) {
@@ -54,20 +31,16 @@ func TestMapUnixLockError(t *testing.T) {
 }
 
 func TestLockxUnixRejectsStatFailure(t *testing.T) {
-	original := statLockFile
-	statLockFile = func(*os.File) (os.FileInfo, error) { return nil, syscall.EIO }
-	t.Cleanup(func() { statLockFile = original })
-	closer, err := Acquire(filepath.Join(t.TempDir(), "lease.lock"))
+	stubSeam(t, &statLockFile, func(*os.File) (os.FileInfo, error) { return nil, syscall.EIO })
+	closer, err := Acquire(filepath.Join(t.TempDir(), "lease.lock"), "outflow hooks")
 	if err == nil || closer != nil {
 		t.Fatalf("stat failure acquire result = %v, %v", closer, err)
 	}
 }
 
 func TestLockxUnixRejectsLockFailure(t *testing.T) {
-	original := flockLock
-	flockLock = func(int, int) error { return syscall.EINVAL }
-	t.Cleanup(func() { flockLock = original })
-	closer, err := Acquire(filepath.Join(t.TempDir(), "lease.lock"))
+	stubSeam(t, &flockLock, func(int, int) error { return syscall.EINVAL })
+	closer, err := Acquire(filepath.Join(t.TempDir(), "lease.lock"), "outflow hooks")
 	if err == nil || closer != nil {
 		t.Fatalf("lock failure acquire result = %v, %v", closer, err)
 	}
@@ -75,7 +48,7 @@ func TestLockxUnixRejectsLockFailure(t *testing.T) {
 
 func TestLockxUnixRejectsOpenFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "lease.lock")
-	closer, err := Acquire(path)
+	closer, err := Acquire(path, "outflow hooks")
 	if err == nil || closer != nil {
 		t.Fatalf("missing parent acquire result = %v, %v", closer, err)
 	}
@@ -87,11 +60,120 @@ func TestLockxUnixRejectsNonregularFile(t *testing.T) {
 	if err := syscall.Mkfifo(path, 0600); err != nil {
 		t.Fatal(err)
 	}
-	closer, err := Acquire(path)
+	closer, err := Acquire(path, "outflow hooks")
 	if err == nil || closer != nil {
 		t.Fatalf("fifo acquire result = %v, %v", closer, err)
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestLockxUnixContentionSizeFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lease.lock")
+	h := startRawHolder(t, path, []byte(validOwnerJSON), "hold")
+	original := statLockFile
+	calls := 0
+	restore := stubSeam(t, &statLockFile, func(file *os.File) (os.FileInfo, error) {
+		calls++
+		if calls == 1 {
+			return original(file)
+		}
+		return nil, syscall.EIO
+	})
+	closer, err := Acquire(path, "outflow run-on-staged")
+	restore()
+	if closer != nil {
+		t.Fatalf("contending acquire returned closer %v", closer)
+	}
+	if !errors.Is(err, ErrHeld) {
+		t.Fatalf("contending acquire error = %v, want ErrHeld", err)
+	}
+	var held *HeldError
+	if !errors.As(err, &held) || held.Owner != nil {
+		t.Fatalf("contending acquire error = %#v, want *HeldError without owner", err)
+	}
+	if calls < 2 {
+		t.Fatalf("stat calls = %d, want validation and contention size check", calls)
+	}
+	h.release(t)
+}
+
+func TestLockxUnixContentionReadFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lease.lock")
+	h := startRawHolder(t, path, []byte(validOwnerJSON), "hold")
+	restore := stubSeam(t, &readLockFileAt, func(*os.File, []byte, int64) (int, error) { return 0, syscall.EIO })
+	closer, err := Acquire(path, "outflow run-on-staged")
+	restore()
+	if closer != nil {
+		t.Fatalf("contending acquire returned closer %v", closer)
+	}
+	if !errors.Is(err, ErrHeld) {
+		t.Fatalf("contending acquire error = %v, want ErrHeld", err)
+	}
+	var held *HeldError
+	if !errors.As(err, &held) || held.Owner != nil {
+		t.Fatalf("contending acquire error = %#v, want *HeldError without owner", err)
+	}
+	h.release(t)
+}
+
+func TestLockxUnixMetadataWriteFailureReleasesLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lease.lock")
+	restore := stubSeam(t, &writeLockFileAt, func(*os.File, []byte, int64) (int, error) { return 0, syscall.EIO })
+	closer, err := Acquire(path, "outflow hooks")
+	restore()
+	if err == nil || closer != nil {
+		t.Fatalf("write failure acquire result = %v, %v", closer, err)
+	}
+	if errors.Is(err, ErrHeld) {
+		t.Fatalf("write failure acquire error = %v, want operational error", err)
+	}
+	reacquired, err := Acquire(path, "outflow hooks")
+	if err != nil {
+		t.Fatalf("reacquire after write failure = %v", err)
+	}
+	if err := reacquired.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLockxUnixMetadataTruncateFailureReleasesLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lease.lock")
+	restore := stubSeam(t, &truncateLockFile, func(*os.File, int64) error { return syscall.EIO })
+	closer, err := Acquire(path, "outflow hooks")
+	restore()
+	if err == nil || closer != nil {
+		t.Fatalf("truncate failure acquire result = %v, %v", closer, err)
+	}
+	if errors.Is(err, ErrHeld) {
+		t.Fatalf("truncate failure acquire error = %v, want operational error", err)
+	}
+	reacquired, err := Acquire(path, "outflow hooks")
+	if err != nil {
+		t.Fatalf("reacquire after truncate failure = %v", err)
+	}
+	if err := reacquired.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rawHoldTestFile(path string, metadata []byte) (io.Closer, error) {
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := file.WriteAt(metadata, 0); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if err := file.Truncate(int64(len(metadata))); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
 }

@@ -19,11 +19,11 @@ type fakeApp struct {
 	runInv          Invocation
 }
 
-func (a *fakeApp) Name() string    { return "outgit" }
+func (a *fakeApp) Name() string    { return "outflow" }
 func (a *fakeApp) Version() string { return a.version }
 func (a *fakeApp) ConfigStem() string {
 	if a.stem == "" {
-		return "outgit"
+		return "outflow"
 	}
 	return a.stem
 }

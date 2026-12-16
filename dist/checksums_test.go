@@ -84,6 +84,81 @@ func TestChecksumsCodecPropagatesReaderWriterErrors(t *testing.T) {
 	}
 }
 
+func TestChecksumsNestedPathsSortAndRoundTrip(t *testing.T) {
+	artifacts := []Artifact{
+		{Name: "sub/b.sig", SHA256: strings.Repeat("d", 64)},
+		{Name: "a.txt", SHA256: strings.Repeat("a", 64)},
+		{Name: "sub/deep/z.sig", SHA256: strings.Repeat("c", 64)},
+		{Name: "sub/a.sig", SHA256: strings.Repeat("b", 64)},
+	}
+	var output bytes.Buffer
+	if err := WriteChecksums(&output, artifacts); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("a", 64) + "  a.txt\n" +
+		strings.Repeat("b", 64) + "  sub/a.sig\n" +
+		strings.Repeat("d", 64) + "  sub/b.sig\n" +
+		strings.Repeat("c", 64) + "  sub/deep/z.sig\n"
+	if output.String() != want {
+		t.Fatalf("got %q, want %q", output.String(), want)
+	}
+	got, err := ReadChecksums(bytes.NewReader(output.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(artifacts) {
+		t.Fatalf("round trip size = %d, want %d", len(got), len(artifacts))
+	}
+	for _, artifact := range artifacts {
+		if got[artifact.Name] != artifact.SHA256 {
+			t.Fatalf("round trip %q = %q, want %q", artifact.Name, got[artifact.Name], artifact.SHA256)
+		}
+	}
+}
+
+func TestChecksumsRejectUnsafePaths(t *testing.T) {
+	for _, name := range []string{"../a", "sub/../a", "/abs", "sub//a", "sub/", "sub\\a", "./a", "sub/./a", "a\x00b"} {
+		artifact := Artifact{Name: name, SHA256: strings.Repeat("a", 64)}
+		var output bytes.Buffer
+		if err := WriteChecksums(&output, []Artifact{artifact}); err == nil {
+			t.Fatalf("WriteChecksums accepted unsafe path %q", name)
+		}
+		if output.Len() != 0 {
+			t.Fatalf("writer received %d bytes for unsafe path %q before validation", output.Len(), name)
+		}
+		input := strings.Repeat("a", 64) + "  " + name + "\n"
+		if _, err := ReadChecksums(strings.NewReader(input)); err == nil {
+			t.Fatalf("ReadChecksums accepted unsafe path %q", name)
+		}
+	}
+}
+
+func TestChecksumsRejectNestedCaseFoldCollisions(t *testing.T) {
+	cases := [][]Artifact{
+		{
+			{Name: "sub/A.txt", SHA256: strings.Repeat("a", 64)},
+			{Name: "sub/a.txt", SHA256: strings.Repeat("b", 64)},
+		},
+		{
+			{Name: "dir/K", SHA256: strings.Repeat("a", 64)},
+			{Name: "dir/K", SHA256: strings.Repeat("b", 64)},
+		},
+	}
+	for _, artifacts := range cases {
+		var output bytes.Buffer
+		if err := WriteChecksums(&output, artifacts); err == nil {
+			t.Fatalf("WriteChecksums accepted colliding paths %q and %q", artifacts[0].Name, artifacts[1].Name)
+		}
+		if output.Len() != 0 {
+			t.Fatalf("writer received %d bytes before collision validation", output.Len())
+		}
+		input := artifacts[0].SHA256 + "  " + artifacts[0].Name + "\n" + artifacts[1].SHA256 + "  " + artifacts[1].Name + "\n"
+		if _, err := ReadChecksums(strings.NewReader(input)); err == nil {
+			t.Fatalf("ReadChecksums accepted colliding paths %q and %q", artifacts[0].Name, artifacts[1].Name)
+		}
+	}
+}
+
 func TestChecksumsAllowInteriorSpaces(t *testing.T) {
 	name := "file with two  spaces.txt"
 	artifact := Artifact{Name: name, SHA256: strings.Repeat("a", 64)}

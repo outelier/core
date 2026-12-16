@@ -15,11 +15,34 @@ type unixLock struct {
 }
 
 var (
-	statLockFile = func(file *os.File) (os.FileInfo, error) { return file.Stat() }
-	flockLock    = syscall.Flock
+	statLockFile     = func(file *os.File) (os.FileInfo, error) { return file.Stat() }
+	flockLock        = syscall.Flock
+	readLockFileAt   = (*os.File).ReadAt
+	writeLockFileAt  = (*os.File).WriteAt
+	truncateLockFile = (*os.File).Truncate
 )
 
-func acquire(path string) (*unixLock, error) {
+func (l *unixLock) size() (int64, error) {
+	info, err := statLockFile(l.file)
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
+}
+
+func (l *unixLock) readAt(p []byte, offset int64) (int, error) {
+	return readLockFileAt(l.file, p, offset)
+}
+
+func (l *unixLock) writeAt(p []byte, offset int64) (int, error) {
+	return writeLockFileAt(l.file, p, offset)
+}
+
+func (l *unixLock) truncate(size int64) error {
+	return truncateLockFile(l.file, size)
+}
+
+func acquire(path, command string) (*unixLock, error) {
 	if path == "" {
 		return nil, errors.New("lock path is empty")
 	}
@@ -38,15 +61,22 @@ func acquire(path string) (*unixLock, error) {
 		_ = file.Close()
 		return nil, fmt.Errorf("lock %q is not a regular file", path)
 	}
+	lock := &unixLock{file: file}
 	if err := flockLock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = file.Close()
 		err = mapUnixLockError(err)
 		if err == ErrHeld {
-			return nil, ErrHeld
+			owner := readOwnerOnContention(lock)
+			_ = file.Close()
+			return nil, &HeldError{Owner: owner}
 		}
+		_ = file.Close()
 		return nil, fmt.Errorf("lock %q: %w", path, err)
 	}
-	return &unixLock{file: file}, nil
+	if err := writeOwnerMetadata(lock, command); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("write lock metadata %q: %w", path, err)
+	}
+	return lock, nil
 }
 
 func mapUnixLockError(err error) error {

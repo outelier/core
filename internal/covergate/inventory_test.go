@@ -46,7 +46,7 @@ func decide(a, b bool, xs []int, ch chan int) int {
 func fixtureModule(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	writeTestFile(t, root, "go.mod", "module example.com/fixture\n\ngo 1.27.4\n")
+	writeTestFile(t, root, "go.mod", "module example.com/fixture\n\ngo 1.27.5\n")
 	return root
 }
 
@@ -341,7 +341,7 @@ func F(ok bool) {
     }
 }
 `)
-	writeTestFile(t, outer, "nested/go.mod", "module example.com/nested\n\ngo 1.27.4\n")
+	writeTestFile(t, outer, "nested/go.mod", "module example.com/nested\n\ngo 1.27.5\n")
 	innerFile := writeTestFile(t, outer, "nested/inner.go", `package inner
 
 func G(ok bool) {

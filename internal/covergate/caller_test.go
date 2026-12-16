@@ -73,13 +73,27 @@ func workflowSteps(t *testing.T, job map[string]any, field string) []any {
 
 func TestReusableWorkflowCallerContract(t *testing.T) {
 	fixturePath := os.Getenv("CALLER_FIXTURE")
+	expectedCoreRef := "v0.1.0"
 	if fixturePath == "" {
 		fixturePath = filepath.Join("testdata", "caller.yml")
+	} else {
+		expectedCoreRef = "v0.1.1"
 	}
 	fixture, err := os.ReadFile(fixturePath)
 	if err != nil {
 		t.Fatalf("read caller fixture: %v", err)
 	}
+	runCallerContract(t, fixture, expectedCoreRef)
+}
+
+func TestReusableWorkflowCallerContractV011(t *testing.T) {
+	fixture := readFixture(t, filepath.Join("internal", "covergate", "testdata", "caller.yml"))
+	v011 := replaceOnce(t, fixture, "core-ref: v0.1.0", "core-ref: v0.1.1")
+	runCallerContract(t, []byte(v011), "v0.1.1")
+}
+
+func runCallerContract(t *testing.T, fixture []byte, expectedCoreRef string) {
+	t.Helper()
 	if err := ValidateCaller(fixture); err != nil {
 		t.Fatalf("ValidateCaller rejected the committed fixture: %v", err)
 	}
@@ -109,9 +123,12 @@ func TestReusableWorkflowCallerContract(t *testing.T) {
 	if got := testString(t, inputs["go-version"], "go-version"); got != RequiredGoVersion {
 		t.Fatalf("caller go-version = %q, want %q", got, RequiredGoVersion)
 	}
-	if got := testString(t, inputs["core-ref"], "core-ref"); got != "v0.1.0" {
-		t.Fatalf("caller core-ref = %q, want v0.1.0", got)
+	coreRef := testString(t, inputs["core-ref"], "core-ref")
+	if coreRef != expectedCoreRef {
+		t.Fatalf("caller core-ref = %q, want %q", coreRef, expectedCoreRef)
 	}
+	coreRefInput := "core-ref: " + coreRef
+	minorCoreRef := coreRef[:strings.LastIndex(coreRef, ".")]
 	if got := testString(t, doc["permissions"].(map[string]any)["contents"], "permissions.contents"); got != "read" {
 		t.Fatalf("caller permissions contents = %q", got)
 	}
@@ -160,19 +177,19 @@ func TestReusableWorkflowCallerContract(t *testing.T) {
 		{"sha workflow ref", "@v0", "@0123456789abcdef0123456789abcdef01234567", "workflow major"},
 		{"branch workflow ref", "@v0", "@main", "workflow major"},
 		{"minor workflow ref", "@v0", "@v1", "workflow major"},
-		{"major core-ref alias", "core-ref: v0.1.0", "core-ref: v0", "core-ref"},
-		{"minor core-ref", "core-ref: v0.1.0", "core-ref: v0.1", "core-ref"},
-		{"sha core-ref", "core-ref: v0.1.0", "core-ref: 0123456789abcdef0123456789abcdef01234567", "core-ref"},
-		{"branch core-ref", "core-ref: v0.1.0", "core-ref: main", "core-ref"},
-		{"latest core-ref", "core-ref: v0.1.0", "core-ref: latest", "core-ref"},
-		{"metadata core-ref", "core-ref: v0.1.0", "core-ref: v0.1.0+build", "core-ref"},
-		{"leading-zero prerelease", "core-ref: v0.1.0", "core-ref: v0.1.0-01", "core-ref"},
-		{"empty prerelease member", "core-ref: v0.1.0", "core-ref: v0.1.0-alpha..1", "core-ref"},
-		{"empty leading prerelease member", "core-ref: v0.1.0", "core-ref: v0.1.0-.alpha", "core-ref"},
-		{"empty trailing prerelease member", "core-ref: v0.1.0", "core-ref: v0.1.0-alpha.", "core-ref"},
-		{"extra input", "      core-ref: v0.1.0", "      core-ref: v0.1.0\n      extra: value", "inputs"},
-		{"missing input", "      core-ref: v0.1.0\n", "", "core-ref"},
-		{"numeric go-version", "go-version: \"1.27.4\"", "go-version: 1.27", "go-version"},
+		{"major core-ref alias", coreRefInput, "core-ref: v0", "core-ref"},
+		{"minor core-ref", coreRefInput, "core-ref: " + minorCoreRef, "core-ref"},
+		{"sha core-ref", coreRefInput, "core-ref: 0123456789abcdef0123456789abcdef01234567", "core-ref"},
+		{"branch core-ref", coreRefInput, "core-ref: main", "core-ref"},
+		{"latest core-ref", coreRefInput, "core-ref: latest", "core-ref"},
+		{"metadata core-ref", coreRefInput, "core-ref: " + coreRef + "+build", "core-ref"},
+		{"leading-zero prerelease", coreRefInput, "core-ref: " + coreRef + "-01", "core-ref"},
+		{"empty prerelease member", coreRefInput, "core-ref: " + coreRef + "-alpha..1", "core-ref"},
+		{"empty leading prerelease member", coreRefInput, "core-ref: " + coreRef + "-.alpha", "core-ref"},
+		{"empty trailing prerelease member", coreRefInput, "core-ref: " + coreRef + "-alpha.", "core-ref"},
+		{"extra input", "      " + coreRefInput, "      " + coreRefInput + "\n      extra: value", "inputs"},
+		{"missing input", "      " + coreRefInput + "\n", "", "core-ref"},
+		{"numeric go-version", "go-version: \"1.27.5\"", "go-version: 1.27", "go-version"},
 		{"write permission", "contents: read", "contents: write", "contents"},
 		{"extra permission", "contents: read", "contents: read\n  id-token: write", "permission"},
 		{"top-level secrets block", "permissions:\n  contents: read", "permissions:\n  contents: read\nsecrets:\n  token: value", "secrets"},
@@ -194,8 +211,16 @@ func TestReusableWorkflowCallerContract(t *testing.T) {
 		})
 	}
 
+	t.Run("swapped caller values", func(t *testing.T) {
+		broken := replaceOnce(t, string(fixture), "go-version: \"1.27.5\"", "go-version: \""+coreRef+"\"")
+		broken = replaceOnce(t, broken, coreRefInput, "core-ref: v1.27.5")
+		if err := ValidateCaller([]byte(broken)); err == nil {
+			t.Fatal("ValidateCaller accepted swapped go-version and core-ref")
+		}
+	})
+
 	t.Run("canonical prerelease core-ref", func(t *testing.T) {
-		valid := replaceOnce(t, string(fixture), "core-ref: v0.1.0", "core-ref: v0.1.0-rc.1")
+		valid := replaceOnce(t, string(fixture), coreRefInput, "core-ref: "+coreRef+"-rc.1")
 		if err := ValidateCaller([]byte(valid)); err != nil {
 			t.Fatalf("ValidateCaller rejected a canonical prerelease tag: %v", err)
 		}
@@ -238,7 +263,7 @@ func TestReusableWorkflowCallerContract(t *testing.T) {
 	})
 
 	t.Run("duplicate call", func(t *testing.T) {
-		broken := string(fixture) + "  other:\n    uses: " + ReusableWorkflowUse + "\n    with:\n      go-version: \"1.27.4\"\n      core-ref: v0.1.0\n"
+		broken := string(fixture) + "  other:\n    uses: " + ReusableWorkflowUse + "\n    with:\n      go-version: \"1.27.5\"\n      core-ref: " + coreRef + "\n"
 		err := ValidateCaller([]byte(broken))
 		if err == nil {
 			t.Fatal("ValidateCaller accepted duplicate reusable workflow calls")
@@ -249,7 +274,7 @@ func TestReusableWorkflowCallerContract(t *testing.T) {
 	})
 
 	t.Run("disguised step-level call", func(t *testing.T) {
-		broken := string(fixture) + "  sneak:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: " + ReusableWorkflowUse + "\n        with:\n          go-version: \"1.27.4\"\n          core-ref: v0.1.0\n"
+		broken := string(fixture) + "  sneak:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: " + ReusableWorkflowUse + "\n        with:\n          go-version: \"1.27.5\"\n          core-ref: " + coreRef + "\n"
 		err := ValidateCaller([]byte(broken))
 		if err == nil {
 			t.Fatal("ValidateCaller accepted a disguised step-level workflow call")
@@ -274,7 +299,7 @@ func TestReusableWorkflowCallerContract(t *testing.T) {
 	})
 
 	t.Run("extra call job", func(t *testing.T) {
-		broken := string(fixture) + "  other:\n    uses: " + ReusableWorkflowUse + "\n    with:\n      go-version: \"1.27.4\"\n      core-ref: v0.1.0\n"
+		broken := string(fixture) + "  other:\n    uses: " + ReusableWorkflowUse + "\n    with:\n      go-version: \"1.27.5\"\n      core-ref: " + coreRef + "\n"
 		if err := ValidateCaller([]byte(broken)); err == nil {
 			t.Fatal("ValidateCaller accepted an extra reusable workflow call")
 		}
@@ -614,12 +639,12 @@ func TestJustfileCoverageIsMandatory(t *testing.T) {
 		t.Fatal("ValidateJustfile accepted coverage without the collector")
 	}
 
-	noCheck := replaceOnce(t, justfile, "check: lint test coverage", "check: lint test")
+	noCheck := replaceOnce(t, justfile, "check: lint coverage", "check: lint")
 	if err := ValidateJustfile([]byte(noCheck)); err == nil {
 		t.Fatal("ValidateJustfile accepted check without coverage")
 	}
 
-	fakeCheck := replaceOnce(t, justfile, "check: lint test coverage", "check: lint test\n    echo just coverage")
+	fakeCheck := replaceOnce(t, justfile, "check: lint coverage", "check: lint\n    echo just coverage")
 	if err := ValidateJustfile([]byte(fakeCheck)); err == nil {
 		t.Fatal("ValidateJustfile accepted an echoed fake coverage dependency")
 	}
@@ -1077,7 +1102,7 @@ func TestCoverageReusableHeaderRejections(t *testing.T) {
 		{
 			name: "input declares a default",
 			old:  "        type: string",
-			new:  "        type: string\n        default: \"1.27.4\"",
+			new:  "        type: string\n        default: \"1.27.5\"",
 			want: "must not declare a default",
 		},
 		{
@@ -1189,8 +1214,8 @@ func TestCoverageCoverageStepRejections(t *testing.T) {
 		{
 			name: "setup-go go-version mismatch",
 			old:  "          go-version: ${{ inputs.go-version }}",
-			new:  "          go-version: \"1.27.4\"",
-			want: "setup-go go-version = \"1.27.4\", want \"${{ inputs.go-version }}\"",
+			new:  "          go-version: \"1.27.5\"",
+			want: "setup-go go-version = \"1.27.5\", want \"${{ inputs.go-version }}\"",
 		},
 		{
 			name: "setup-go cache not a boolean",
@@ -1563,8 +1588,8 @@ func TestCoverageCoverageJobStructureRejections(t *testing.T) {
 	workflowCoverageReject(t, ValidateSelfWorkflow, self, []workflowCoverageMutation{
 		{
 			name: "coverage steps out of order",
-			old:  "      - name: Checkout\n        uses: actions/checkout@v7\n        with:\n          repository: ${{ github.repository }}\n          ref: ${{ github.sha }}\n      - name: Set up Go\n        uses: actions/setup-go@v7\n        with:\n          go-version: \"1.27.4\"\n          cache: false",
-			new:  "      - name: Set up Go\n        uses: actions/setup-go@v7\n        with:\n          go-version: \"1.27.4\"\n          cache: false\n      - name: Checkout\n        uses: actions/checkout@v7\n        with:\n          repository: ${{ github.repository }}\n          ref: ${{ github.sha }}",
+			old:  "      - name: Checkout\n        uses: actions/checkout@v7\n        with:\n          repository: ${{ github.repository }}\n          ref: ${{ github.sha }}\n      - name: Set up Go\n        uses: actions/setup-go@v7\n        with:\n          go-version: \"1.27.5\"\n          cache: false",
+			new:  "      - name: Set up Go\n        uses: actions/setup-go@v7\n        with:\n          go-version: \"1.27.5\"\n          cache: false\n      - name: Checkout\n        uses: actions/checkout@v7\n        with:\n          repository: ${{ github.repository }}\n          ref: ${{ github.sha }}",
 			want: "coverage steps are out of order",
 		},
 	})
@@ -1587,8 +1612,8 @@ func TestCoverageJustfileRejections(t *testing.T) {
 		},
 		{
 			name: "missing check recipe",
-			old:  "check: lint test coverage",
-			new:  "verify: lint test coverage",
+			old:  "check: lint coverage",
+			new:  "verify: lint coverage",
 			want: "must define a check recipe",
 		},
 		{
@@ -1612,8 +1637,8 @@ func TestCoverageJustfileRejections(t *testing.T) {
 	})
 	workflowCoverageAccept(t, ValidateJustfile, justfile, workflowCoverageMutation{
 		name: "check body invokes coverage",
-		old:  "check: lint test coverage",
-		new:  "check: lint test\n    just coverage",
+		old:  "check: lint coverage",
+		new:  "check: lint\n    just coverage",
 	})
 	workflowCoverageAccept(t, ValidateJustfile, justfile, workflowCoverageMutation{
 		name: "top-level settings and orphan indentation",
@@ -1778,13 +1803,13 @@ func TestCoverageMergeJobRejections(t *testing.T) {
 	workflowCoverageReject(t, ValidateSelfWorkflow, self, []workflowCoverageMutation{
 		{
 			name: "duplicate merge setup-go",
-			text: workflowCoverageMergeJob(t, self, mergeSteps("      - uses: actions/setup-go@v7\n        with:\n          go-version: \"1.27.4\"\n          cache: false\n      - uses: actions/setup-go@v7\n        with:\n          go-version: \"1.27.4\"\n          cache: false\n")),
+			text: workflowCoverageMergeJob(t, self, mergeSteps("      - uses: actions/setup-go@v7\n        with:\n          go-version: \"1.27.5\"\n          cache: false\n      - uses: actions/setup-go@v7\n        with:\n          go-version: \"1.27.5\"\n          cache: false\n")),
 			want: "more than one setup-go",
 		},
 		{
 			name: "merge setup-go version mismatch",
 			text: workflowCoverageMergeJob(t, self, mergeSteps("      - uses: actions/setup-go@v7\n        with:\n          go-version: \"1.27.3\"\n          cache: false\n")),
-			want: "setup-go go-version = \"1.27.3\", want \"1.27.4\"",
+			want: "setup-go go-version = \"1.27.3\", want \"1.27.5\"",
 		},
 		{
 			name: "merge step misses reports env",
@@ -1961,8 +1986,8 @@ func TestCoverageCoverageJobRejections(t *testing.T) {
 		},
 		{
 			name: "setup-go cache omitted",
-			old:  "          go-version: \"1.27.4\"\n          cache: false",
-			new:  "          go-version: \"1.27.4\"",
+			old:  "          go-version: \"1.27.5\"\n          cache: false",
+			new:  "          go-version: \"1.27.5\"",
 			want: "setup-go must declare cache: false",
 		},
 	})
@@ -2077,22 +2102,22 @@ func TestCoverageCallerContractRejections(t *testing.T) {
 		},
 		{
 			name: "nested continue on error",
-			text: jobPrefix + "    with:\n      go-version: \"1.27.4\"\n      core-ref: v0.1.0\n  probe:\n    runs-on: ubuntu-24.04\n    continue-on-error: true\n",
+			text: jobPrefix + "    with:\n      go-version: \"1.27.5\"\n      core-ref: v0.1.0\n  probe:\n    runs-on: ubuntu-24.04\n    continue-on-error: true\n",
 			want: "must not continue on error",
 		},
 		{
 			name: "continue on error in a sequence",
-			text: jobPrefix + "    with:\n      go-version: \"1.27.4\"\n      core-ref: v0.1.0\n  probe:\n    runs-on: ubuntu-24.04\n    steps:\n      - continue-on-error: true\n",
+			text: jobPrefix + "    with:\n      go-version: \"1.27.5\"\n      core-ref: v0.1.0\n  probe:\n    runs-on: ubuntu-24.04\n    steps:\n      - continue-on-error: true\n",
 			want: "must not continue on error",
 		},
 		{
 			name: "continue on error not a boolean",
-			text: jobPrefix + "    with:\n      go-version: \"1.27.4\"\n      core-ref: v0.1.0\n  probe:\n    runs-on: ubuntu-24.04\n    continue-on-error: \"yes\"\n",
+			text: jobPrefix + "    with:\n      go-version: \"1.27.5\"\n      core-ref: v0.1.0\n  probe:\n    runs-on: ubuntu-24.04\n    continue-on-error: \"yes\"\n",
 			want: "continue-on-error must be a boolean",
 		},
 		{
 			name: "secrets in a sequence",
-			text: jobPrefix + "    with:\n      go-version: \"1.27.4\"\n      core-ref: v0.1.0\n  probe:\n    - secrets: {}\n",
+			text: jobPrefix + "    with:\n      go-version: \"1.27.5\"\n      core-ref: v0.1.0\n  probe:\n    - secrets: {}\n",
 			want: "must not declare secrets",
 		},
 		{
@@ -2118,32 +2143,32 @@ func TestCoverageCallerContractRejections(t *testing.T) {
 		},
 		{
 			name: "missing core-ref input",
-			text: jobPrefix + "    with:\n      go-version: \"1.27.4\"\n      extra: value\n",
+			text: jobPrefix + "    with:\n      go-version: \"1.27.5\"\n      extra: value\n",
 			want: "must include core-ref",
 		},
 		{
 			name: "core-ref not a string",
-			text: jobPrefix + "    with:\n      go-version: \"1.27.4\"\n      core-ref: [v0.1.0]\n",
+			text: jobPrefix + "    with:\n      go-version: \"1.27.5\"\n      core-ref: [v0.1.0]\n",
 			want: "core-ref must be a string",
 		},
 		{
 			name: "core-ref non-hex forty characters",
-			text: jobPrefix + "    with:\n      go-version: \"1.27.4\"\n      core-ref: " + strings.Repeat("z", 40) + "\n",
+			text: jobPrefix + "    with:\n      go-version: \"1.27.5\"\n      core-ref: " + strings.Repeat("z", 40) + "\n",
 			want: "canonical exact semver",
 		},
 		{
 			name: "call job declares steps",
-			text: jobPrefix + "    steps:\n      - run: echo safe\n    with:\n      go-version: \"1.27.4\"\n      core-ref: v0.1.0\n",
+			text: jobPrefix + "    steps:\n      - run: echo safe\n    with:\n      go-version: \"1.27.5\"\n      core-ref: v0.1.0\n",
 			want: "must not declare steps",
 		},
 		{
 			name: "call job declares runs-on",
-			text: jobPrefix + "    runs-on: ubuntu-24.04\n    with:\n      go-version: \"1.27.4\"\n      core-ref: v0.1.0\n",
+			text: jobPrefix + "    runs-on: ubuntu-24.04\n    with:\n      go-version: \"1.27.5\"\n      core-ref: v0.1.0\n",
 			want: "must not declare runs-on",
 		},
 		{
 			name: "call job permissions not a mapping",
-			text: jobPrefix + "    permissions: read\n    with:\n      go-version: \"1.27.4\"\n      core-ref: v0.1.0\n",
+			text: jobPrefix + "    permissions: read\n    with:\n      go-version: \"1.27.5\"\n      core-ref: v0.1.0\n",
 			want: "caller job quality permissions must be a mapping",
 		},
 	})

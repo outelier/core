@@ -6,13 +6,13 @@ import (
 )
 
 func TestValidateNameRules(t *testing.T) {
-	valid := []string{"hello.txt", "two words.txt", "café", strings.Repeat("a", 255)}
+	valid := []string{"hello.txt", "two words.txt", "café", ".outrelease", ".notes.md", strings.Repeat("a", 255)}
 	for _, name := range valid {
 		if err := validateName(name); err != nil {
 			t.Errorf("validateName(%q): %v", name, err)
 		}
 	}
-	invalid := []string{"", ".", "..", "a/b", "a\\b", " lead", "trail ", "a.", "bad:name", "x\x00", "x\u0085", string([]byte{0xff})}
+	invalid := []string{"", ".", "..", "...", ".hidden.", " .hidden", ".hidden ", "a/b", "a\\b", " lead", "trail ", "a.", "bad:name", "x\x00", "x\u0085", string([]byte{0xff})}
 	for _, name := range invalid {
 		if err := validateName(name); err == nil {
 			t.Errorf("validateName(%q) accepted", name)
@@ -41,7 +41,7 @@ func TestValidateSlashPathBoundariesAndNesting(t *testing.T) {
 	if len(path1024) != 1024 {
 		t.Fatalf("test path length = %d", len(path1024))
 	}
-	for _, path := range []string{path1024, "build/linux/tool"} {
+	for _, path := range []string{path1024, "build/linux/tool", ".outrelease/artifacts/app.tar.gz", ".outrelease/notes.md", "nested/.hidden/file"} {
 		if err := validateSlashPath(path); err != nil {
 			t.Errorf("validateSlashPath(%q): %v", path, err)
 		}
@@ -49,7 +49,7 @@ func TestValidateSlashPathBoundariesAndNesting(t *testing.T) {
 	if err := validateSlashPath(path1024 + "x"); err == nil {
 		t.Fatal("validateSlashPath accepted a path over 1024 bytes")
 	}
-	for _, path := range []string{"", "/root", "a//b", "a/./b", "a/../b", "a\\b", "C:/b"} {
+	for _, path := range []string{"", "/root", "a//b", "a/./b", "a/../b", "./outrelease/notes.md", ".outrelease/./notes.md", ".outrelease/../notes.md", ".outrelease/notes.md/", "a\\b", "C:/b"} {
 		if err := validateSlashPath(path); err == nil {
 			t.Errorf("validateSlashPath(%q) accepted unsafe path", path)
 		}

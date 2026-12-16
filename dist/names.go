@@ -19,7 +19,7 @@ func validateName(name string) error {
 			return fmt.Errorf("invalid name %q", name)
 		}
 	}
-	if strings.HasPrefix(name, " ") || strings.HasSuffix(name, " ") || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") {
+	if name == "." || name == ".." || strings.HasPrefix(name, " ") || strings.HasSuffix(name, " ") || strings.HasSuffix(name, ".") {
 		return fmt.Errorf("invalid name %q", name)
 	}
 	base := name

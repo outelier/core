@@ -60,17 +60,17 @@ func TestLoadRejectsInvalidOptions(t *testing.T) {
 	if _, err := Load[sample](Options{CWD: t.TempDir()}, valid); !errors.Is(err, ErrInvalidTool) {
 		t.Fatalf("tool error = %v", err)
 	}
-	if _, err := Load[sample](Options{CWD: t.TempDir(), Tool: "outgit"}, nil); !errors.Is(err, ErrNilValidate) {
+	if _, err := Load[sample](Options{CWD: t.TempDir(), Tool: "outflow"}, nil); !errors.Is(err, ErrNilValidate) {
 		t.Fatalf("validate error = %v", err)
 	}
 }
 
 func TestLoadCallsValidate(t *testing.T) {
 	dir := t.TempDir()
-	writeConfig(t, dir, "outgit.yaml", "version: 1\n")
+	writeConfig(t, dir, "outflow.yaml", "version: 1\n")
 	want := errors.New("validation failed")
 
-	_, err := Load[sample](Options{CWD: dir, Tool: "outgit"}, func(sample) error { return want })
+	_, err := Load[sample](Options{CWD: dir, Tool: "outflow"}, func(sample) error { return want })
 	if !errors.Is(err, want) {
 		t.Fatalf("error = %v", err)
 	}
@@ -78,7 +78,7 @@ func TestLoadCallsValidate(t *testing.T) {
 
 func TestLoadDoesNotMutate(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "outgit.yaml")
+	path := filepath.Join(dir, "outflow.yaml")
 	contents := []byte("version: 1\nname: unchanged\n")
 	if err := os.WriteFile(path, contents, 0o640); err != nil {
 		t.Fatal(err)
@@ -87,7 +87,7 @@ func TestLoadDoesNotMutate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load[sample](Options{CWD: dir, Tool: "outgit"}, valid); err != nil {
+	if _, err := Load[sample](Options{CWD: dir, Tool: "outflow"}, valid); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(path)

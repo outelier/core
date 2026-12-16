@@ -21,9 +21,48 @@ var (
 	getFileType        = windows.GetFileType
 	getFileInformation = windows.GetFileInformationByHandle
 	lockFileEx         = windows.LockFileEx
+	readFile           = windows.ReadFile
+	writeFile          = windows.WriteFile
+	truncateLockFile   = windows.Ftruncate
 )
 
-func acquire(path string) (*windowsLock, error) {
+func (l *windowsLock) size() (int64, error) {
+	var info windows.ByHandleFileInformation
+	if err := getFileInformation(l.handle, &info); err != nil {
+		return 0, err
+	}
+	return int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow), nil
+}
+
+func (l *windowsLock) readAt(p []byte, offset int64) (int, error) {
+	var done uint32
+	overlapped := windows.Overlapped{
+		Offset:     uint32(offset),
+		OffsetHigh: uint32(uint64(offset) >> 32),
+	}
+	if err := readFile(l.handle, p, &done, &overlapped); err != nil {
+		return int(done), err
+	}
+	return int(done), nil
+}
+
+func (l *windowsLock) writeAt(p []byte, offset int64) (int, error) {
+	var done uint32
+	overlapped := windows.Overlapped{
+		Offset:     uint32(offset),
+		OffsetHigh: uint32(uint64(offset) >> 32),
+	}
+	if err := writeFile(l.handle, p, &done, &overlapped); err != nil {
+		return int(done), err
+	}
+	return int(done), nil
+}
+
+func (l *windowsLock) truncate(size int64) error {
+	return truncateLockFile(l.handle, size)
+}
+
+func acquire(path, command string) (*windowsLock, error) {
 	if path == "" {
 		return nil, errors.New("lock path is empty")
 	}
@@ -48,17 +87,24 @@ func acquire(path string) (*windowsLock, error) {
 		_ = closeHandle(handle)
 		return nil, err
 	}
-	var overlapped windows.Overlapped
+	lock := &windowsLock{handle: handle}
+	overlapped := windows.Overlapped{Offset: metadataLimit}
 	err = lockFileEx(handle, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlapped)
 	if err != nil {
-		_ = closeHandle(handle)
 		err = mapWindowsLockError(err)
 		if err == ErrHeld {
-			return nil, ErrHeld
+			owner := readOwnerOnContention(lock)
+			_ = closeHandle(handle)
+			return nil, &HeldError{Owner: owner}
 		}
+		_ = closeHandle(handle)
 		return nil, fmt.Errorf("lock %q: %w", path, err)
 	}
-	return &windowsLock{handle: handle}, nil
+	if err := writeOwnerMetadata(lock, command); err != nil {
+		_ = closeHandle(handle)
+		return nil, fmt.Errorf("write lock metadata %q: %w", path, err)
+	}
+	return lock, nil
 }
 
 func validateWindowsFile(handle windows.Handle, path string) error {

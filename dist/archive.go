@@ -139,13 +139,9 @@ func writeArchiveAtomically(dst string, write func(*os.File) error) (err error) 
 
 func writeTarEntries(tw *tar.Writer, entries []archiveEntry) error {
 	for _, entry := range entries {
-		mode := int64(0o644)
-		if entry.Mode&0111 != 0 {
-			mode = 0o755
-		}
 		header := &tar.Header{
 			Name:       entry.Name,
-			Mode:       mode,
+			Mode:       int64(entry.Mode.Perm()),
 			Size:       entry.size,
 			ModTime:    time.Unix(0, 0).UTC(),
 			AccessTime: time.Time{},
@@ -168,14 +164,10 @@ func writeTarEntries(tw *tar.Writer, entries []archiveEntry) error {
 }
 
 func writeZipEntry(zw *zip.Writer, entry archiveEntry) error {
-	mode := fs.FileMode(0o644)
-	if entry.Mode&0111 != 0 {
-		mode = 0o755
-	}
 	header := &zip.FileHeader{Name: entry.Name, Method: zip.Deflate}
 	// A nonzero Modified adds an extended timestamp field to the header.
 	header.ModifiedDate = (1 << 5) | 1 //nolint:staticcheck // Keep only the required DOS epoch.
-	header.SetMode(mode)
+	header.SetMode(entry.Mode.Perm())
 	writer, err := createArchiveZipHeader(zw, header)
 	if err != nil {
 		return err

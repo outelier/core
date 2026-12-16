@@ -40,9 +40,11 @@ A successful run also self-checks the pair before returning. On failure, the
 collector removes stale passing files and writes `coverage/failure.json`, so a
 previous green artifact cannot be mistaken for the current run.
 
-`just check` runs lint, tests, and `coverage` in order. The coverage recipe is
-not optional and the collector really fails when any selected statement or
-decision is below 100%; the threshold is not weakened, skipped, or rounded.
+`just check` runs `lint` and `coverage` in order; the coverage recipe runs the
+full instrumented suite. `just test` remains the separate uninstrumented pass.
+The coverage recipe is not optional and the collector really fails when any
+selected statement or decision is below 100%; the threshold is not weakened,
+skipped, or rounded.
 
 ## cgo-free measurement
 
@@ -120,7 +122,7 @@ jobs:
   quality:
     uses: outelier/core/.github/workflows/reusable-go-ci.yml@v0
     with:
-      go-version: "1.27.4"
+      go-version: "1.27.5"
       core-ref: v0.1.0
 ```
 
@@ -179,7 +181,7 @@ core_ref := env_var_or_default("CORE_COVERGATE_REF", "v0.1.0")
 coverage:
     go run "github.com/outelier/core/cmd/covergate@{{core_ref}}" collect --out coverage
 
-check: lint test coverage
+check: lint coverage
 ```
 
 After all six jobs pass, the reusable workflow merge runs the same pinned
@@ -208,14 +210,17 @@ the checkout it inspects.
 
 ## Current status
 
-Core passed `just check` locally on macOS arm64 with Go 1.27.4: the run covered
-2,947 of 2,947 statements and 2,329 of 2,329 decision outcomes. This verifies
-only that host. The six native CI jobs and their merge are still required; a
-local report does not satisfy the matrix gate.
+Core v0.1.0 was verified at `2470b78205be3b9ae4245b2310a061d4352de0aa`
+with Go 1.27.4. [CI run 47310328846](https://github.com/outelier/core/actions/runs/47310328846)
+passed all six native jobs and the coverage merge. The six reports were checked
+independently: each Darwin and Linux report covered 4,014 of 4,014 statements
+and 3,093 of 3,093 decision outcomes; each Windows report covered 4,029 of
+4,029 statements and 3,105 of 3,105 decision outcomes. This is release evidence
+for that commit, not a substitute for the matrix on any later revision.
 
 ### Reproduce locally
 
-Use an exact Go 1.27.4 toolchain:
+Use an exact Go 1.27.5 toolchain:
 
 ```sh
 go test ./... -count=1
@@ -228,8 +233,13 @@ just check
 success. A red run leaves `coverage/failure.json` after removing stale passing
 files; read that file for the exact missing statement or decision identity.
 
-For the documentation site itself, run `pnpm check` and `pnpm build` from the
-documentation repository. Those commands validate this page and the Docus build
-independently of the Go coverage gate.
+For the public documentation site, CI runs frozen install and
+`pnpm exec nuxt generate` in the `documentation` repository, separately from
+the Go gate. Artifact upload and protected deployment run only on default-branch
+pushes. A one-time reviewer inspects the generated output locally: pages,
+links, navigation, search, canonical and Open Graph URLs at the
+`https://outelier.dev` root `/`, and the natively generated `/robots.txt` and
+`/sitemap.xml`. These checks do not validate Core maintainer pages and do not
+authorize deployment.
 
 See [the Core release procedure](releasing-core.md) for the next verification steps.

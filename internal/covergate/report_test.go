@@ -22,7 +22,7 @@ func sampleInventory() InventoryFile {
 				AllowUncommitted: true,
 				Dirty:            true,
 			},
-			GoVersion: "go1.27.4",
+			GoVersion: "go1.27.5",
 			Build: BuildEnvironment{
 				GOFLAGS:          "",
 				GOWORK:           "off",

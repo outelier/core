@@ -1,11 +1,11 @@
 # Commit titles
 
-All six repositories use the same four enforcement files. Their contents must
+All four repositories use the same four enforcement files. Their contents must
 remain byte-identical, with one canonical validator and no per-repository fork:
 
-- `.githooks/commit-msg` — the only file in `.githooks/`; runs the validator.
+- `.githooks/commit-msg` — minimal shim forwarding to the validator.
 - `scripts/check-commits` — the canonical validator.
-- `scripts/test-check-commits` — regression tests for the validator.
+- `scripts/check-commits-test` — regression tests for the validator.
 - `.github/workflows/check-commits.yml` — workflow and job both named `check-commits`.
 
 The entire UTF-8 title must be lowercase, including the Conventional Commit

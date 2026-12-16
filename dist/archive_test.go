@@ -122,6 +122,83 @@ func TestPackageDeterministicZip(t *testing.T) {
 	}
 }
 
+func TestPackagePreservesFileModes(t *testing.T) {
+	root := t.TempDir()
+	cases := []struct {
+		name string
+		mode fs.FileMode
+	}{
+		{"private.txt", 0o600},
+		{"shared.txt", 0o644},
+		{"owner-exec.sh", 0o700},
+		{"exec.sh", 0o755},
+	}
+	files := make([]InputFile, 0, len(cases))
+	for _, tc := range cases {
+		writeArchiveSource(t, root, tc.name, tc.name)
+		files = append(files, InputFile{Source: filepath.Join(root, tc.name), Name: tc.name, Mode: tc.mode})
+	}
+
+	tarPath := filepath.Join(root, "modes.tar.gz")
+	if err := PackageTarGz(tarPath, files); err != nil {
+		t.Fatal(err)
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(readArchiveBytes(t, tarPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := gz.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	tr := tar.NewReader(gz)
+	tarModes := make(map[string]int64, len(cases))
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Typeflag != tar.TypeReg {
+			t.Fatalf("tar type for %q = %d, want regular", h.Name, h.Typeflag)
+		}
+		tarModes[h.Name] = h.Mode
+	}
+
+	zipPath := filepath.Join(root, "modes.zip")
+	if err := PackageZip(zipPath, files); err != nil {
+		t.Fatal(err)
+	}
+	zipBytes := readArchiveBytes(t, zipPath)
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zipModes := make(map[string]fs.FileMode, len(cases))
+	for _, f := range zr.File {
+		if !f.Mode().IsRegular() {
+			t.Fatalf("zip type for %q = %v, want regular", f.Name, f.Mode())
+		}
+		zipModes[f.Name] = f.Mode().Perm()
+	}
+
+	wantTar := make(map[string]int64, len(cases))
+	wantZip := make(map[string]fs.FileMode, len(cases))
+	for _, tc := range cases {
+		wantTar[tc.name] = int64(tc.mode)
+		wantZip[tc.name] = tc.mode
+	}
+	if !reflect.DeepEqual(tarModes, wantTar) {
+		t.Fatalf("tar modes = %#v, want %#v", tarModes, wantTar)
+	}
+	if !reflect.DeepEqual(zipModes, wantZip) {
+		t.Fatalf("zip modes = %#v, want %#v", zipModes, wantZip)
+	}
+}
+
 func TestPackageRejectsUnsafeNamesAndCollisions(t *testing.T) {
 	root := t.TempDir()
 	source := filepath.Join(root, "source")

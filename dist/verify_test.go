@@ -374,6 +374,109 @@ func TestSumFileIsConfined(t *testing.T) {
 	}
 }
 
+func TestSumFileSupportsDotPrefixedOutreleasePaths(t *testing.T) {
+	root := t.TempDir()
+	artifactsDir := filepath.Join(root, ".outrelease", "artifacts")
+	if err := os.MkdirAll(artifactsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	artifactContent := []byte("artifact\n")
+	if err := os.WriteFile(filepath.Join(artifactsDir, "app.tar.gz"), artifactContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	notesContent := []byte("release notes\n")
+	if err := os.WriteFile(filepath.Join(root, ".outrelease", "notes.md"), notesContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		directory string
+		path      string
+		content   []byte
+	}{
+		{directory: ".outrelease/artifacts", path: ".outrelease/artifacts/app.tar.gz", content: artifactContent},
+		{directory: ".outrelease", path: ".outrelease/notes.md", content: notesContent},
+	} {
+		size, digest, err := SumFile(root, test.directory, test.path)
+		if err != nil {
+			t.Fatalf("SumFile(%q, %q): %v", test.directory, test.path, err)
+		}
+		if size != int64(len(test.content)) || digest != fmt.Sprintf("%x", sha256.Sum256(test.content)) {
+			t.Fatalf("SumFile(%q, %q): size=%d digest=%q", test.directory, test.path, size, digest)
+		}
+	}
+
+	manifest := Manifest{SchemaVersion: 1, Version: "1.0.0", Artifacts: []Artifact{{
+		Name:   "app.tar.gz",
+		Path:   ".outrelease/artifacts/app.tar.gz",
+		Format: "tar.gz",
+		SHA256: fmt.Sprintf("%x", sha256.Sum256(artifactContent)),
+		Size:   int64(len(artifactContent)),
+	}}}
+	if err := Verify(root, ".outrelease/artifacts", manifest); err != nil {
+		t.Fatalf("Verify rejected dot-prefixed artifacts directory: %v", err)
+	}
+}
+
+func TestSumFileDotPrefixedConfinement(t *testing.T) {
+	root := t.TempDir()
+	artifactsDir := filepath.Join(root, ".outrelease", "artifacts")
+	if err := os.MkdirAll(artifactsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(artifactsDir, "app.tar.gz"), []byte("artifact"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outsideDir := filepath.Join(root, "outside-dir")
+	if err := os.Mkdir(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideDir, "secret.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{
+		".outrelease/../outside.txt",
+		".outrelease/artifacts/../notes.md",
+		".outrelease/artifacts/./app.tar.gz",
+		".outrelease//artifacts/app.tar.gz",
+		".outrelease/artifacts/missing.tar.gz",
+	} {
+		t.Run(path, func(t *testing.T) {
+			if _, _, err := SumFile(root, ".outrelease/artifacts", path); err == nil {
+				t.Fatalf("SumFile accepted unsafe path %q", path)
+			}
+		})
+	}
+	if _, _, err := SumFile(root, ".outrelease/artifacts", outside); err == nil {
+		t.Fatal("SumFile accepted an absolute path outside the dot-prefixed directory")
+	}
+
+	if err := os.Symlink(outside, filepath.Join(artifactsDir, "link.txt")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, _, err := SumFile(root, ".outrelease/artifacts", ".outrelease/artifacts/link.txt"); err == nil {
+		t.Fatal("SumFile accepted a symlinked file in a dot-prefixed directory")
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(artifactsDir, "linkdir")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SumFile(root, ".outrelease/artifacts", ".outrelease/artifacts/linkdir/secret.txt"); err == nil {
+		t.Fatal("SumFile accepted a symlinked directory in a dot-prefixed directory")
+	}
+	alias := filepath.Join(root, ".outrelease", "alias")
+	if err := os.Symlink(artifactsDir, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SumFile(root, ".outrelease/alias", ".outrelease/alias/app.tar.gz"); err == nil {
+		t.Fatal("SumFile accepted a symlinked dot-prefixed trust root")
+	}
+}
+
 func TestSumFileRejectsUnsafeDirectory(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "dist"), 0o755); err != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +11,16 @@ import (
 	"testing"
 
 	"github.com/outelier/core/internal/covergate"
+	"github.com/outelier/core/internal/testgit"
 )
+
+func TestMain(m *testing.M) {
+	if err := testgit.IsolateGitEnvironment(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
 
 func TestRunUsage(t *testing.T) {
 	var stdout, stderr bytes.Buffer
@@ -149,7 +159,7 @@ func TestCollectCommandSubprocess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("go.mod", "module example.com/cli\n\ngo 1.27.4\n")
+	write("go.mod", "module example.com/cli\n\ngo 1.27.5\n")
 	write("lib.go", "package cli\n\nfunc Decide(flag bool) bool {\n\tif flag {\n\t\treturn true\n\t}\n\treturn false\n}\n")
 	write("lib_test.go", "package cli\n\nimport \"testing\"\n\nfunc TestDecide(t *testing.T) {\n\tif !Decide(true) || Decide(false) {\n\t\tt.Fatal(\"bad decision\")\n\t}\n}\n")
 
@@ -191,7 +201,7 @@ func TestMergeCommandSubprocess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("go.mod", "module example.com/cli\n\ngo 1.27.4\n")
+	write("go.mod", "module example.com/cli\n\ngo 1.27.5\n")
 	write("lib.go", "package cli\n\nfunc Decide(flag bool) bool {\n\tif flag {\n\t\treturn true\n\t}\n\treturn false\n}\n")
 	write("lib_test.go", "package cli\n\nimport \"testing\"\n\nfunc TestDecide(t *testing.T) {\n\tif !Decide(true) || Decide(false) {\n\t\tt.Fatal(\"bad decision\")\n\t}\n}\n")
 	git := func(args ...string) string {

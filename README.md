@@ -127,15 +127,25 @@ func main() {
 package main
 
 import (
+	"errors"
 	"log"
+	"time"
 
 	"github.com/outelier/core/lockx"
 )
 
 func main() {
-	lease, err := lockx.Acquire(".outelier/example.lock")
+	lease, err := lockx.Acquire(".outelier/example.lock", "example transaction")
 	if err != nil {
-		if err == lockx.ErrHeld {
+		if errors.Is(err, lockx.ErrHeld) {
+			var held *lockx.HeldError
+			if errors.As(err, &held) && held.Owner != nil {
+				log.Printf("lease held by pid=%d command=%q started_at=%s hostname=%q",
+					held.Owner.PID,
+					held.Owner.Command,
+					held.Owner.StartedAt.UTC().Format(time.RFC3339),
+					held.Owner.Hostname)
+			}
 			log.Fatal("another process holds the lease")
 		}
 		log.Fatal(err)
@@ -145,6 +155,29 @@ func main() {
 	// Perform the owned transaction while the lease is held.
 }
 ```
+
+`lockx.Acquire` takes a lock path and a validated, bounded, non-secret command
+label. On success, the holder writes bounded JSON metadata (`pid`, `command`,
+`started_at`, `hostname`) to the lock file. Contention returns a
+`*lockx.HeldError` that wraps `lockx.ErrHeld`, so check it with
+`errors.Is(err, lockx.ErrHeld)`. `HeldError.Owner` is optional (`nil` when no
+valid holder metadata was available) and exposes `PID`, `Command`, `StartedAt`,
+and `Hostname`; use `errors.As` to inspect it. Owner fields are diagnostic only
+and never authorize access or ownership decisions.
+
+## Map product exit codes
+
+```go
+return &cli.ExitCodeError{Code: 10, Err: err}
+```
+
+`cli.Run` maps `nil` to `0`, `*cli.UsageError` to `2`, a held lock
+(`lockx.ErrHeld`) to `4`, and `*cli.RecoveryError` to `3`. A direct or wrapped
+`*cli.ExitCodeError` maps to its `Code` when its underlying error is non-nil
+and the code is in the portable platform range `1`-`255`. A nil underlying
+error, code `0`, out-of-range code, or unclassified error exits `1`. Usage,
+lock, and recovery take precedence in that order. Core maps only the number;
+products define their own code meanings.
 
 ## Verify a distribution manifest
 

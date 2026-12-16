@@ -12,9 +12,10 @@ import (
 )
 
 type Command struct {
-	Argv []string
-	Dir  string
-	Env  []string
+	Argv     []string
+	Dir      string
+	Env      []string
+	UnsetEnv []string
 }
 
 type Streams struct {
@@ -41,7 +42,11 @@ func Run(ctx context.Context, cmd Command, streams Streams) error {
 	if len(cmd.Argv) == 0 {
 		return ErrEmptyArgv
 	}
-	env, err := mergedEnv(cmd.Env)
+	inherited, err := withoutEnv(os.Environ(), cmd.UnsetEnv, runtime.GOOS == "windows")
+	if err != nil {
+		return err
+	}
+	env, err := overlayEnv(inherited, cmd.Env, runtime.GOOS == "windows")
 	if err != nil {
 		return err
 	}
@@ -80,8 +85,32 @@ func Run(ctx context.Context, cmd Command, streams Streams) error {
 	return err
 }
 
-func mergedEnv(overrides []string) ([]string, error) {
-	return overlayEnv(os.Environ(), overrides, runtime.GOOS == "windows")
+func withoutEnv(inherited, names []string, caseInsensitive bool) ([]string, error) {
+	removed := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if name == "" || strings.ContainsAny(name, "=\x00") {
+			return nil, ErrInvalidEnv
+		}
+		if caseInsensitive {
+			name = strings.ToUpper(name)
+		}
+		removed[name] = struct{}{}
+	}
+	result := make([]string, 0, len(inherited))
+	for _, entry := range inherited {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || key == "" {
+			result = append(result, entry)
+			continue
+		}
+		if caseInsensitive {
+			key = strings.ToUpper(key)
+		}
+		if _, exists := removed[key]; !exists {
+			result = append(result, entry)
+		}
+	}
+	return result, nil
 }
 
 func overlayEnv(inherited, overrides []string, caseInsensitive bool) ([]string, error) {

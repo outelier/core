@@ -12,15 +12,15 @@ format:
 
 lint:
     go vet ./...
-    go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run
+    go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
 
 coverage:
     go run ./cmd/covergate collect --out coverage
 
-check: lint test coverage
+check: lint coverage
 
 audit:
     go mod verify
-    go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+    go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 release-check: check audit

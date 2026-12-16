@@ -24,7 +24,7 @@ func newMergeFixture(t *testing.T) *mergeFixture {
 	t.Helper()
 	isolateGitConfig(t)
 	root := t.TempDir()
-	writeTestFile(t, root, "go.mod", "module example.com/mergefixture\n\ngo 1.27.4\n")
+	writeTestFile(t, root, "go.mod", "module example.com/mergefixture\n\ngo 1.27.5\n")
 	writeTestFile(t, root, "common.go", `package fixture
 
 func Common(flag bool) bool {
@@ -1552,7 +1552,7 @@ func TestArtifactCoverageWitnessStatementsHandlesSourceSetErrors(t *testing.T) {
 
 func TestArtifactCoverageWitnessStatementsRejectsInstrumentationFailure(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, root, "go.mod", "module example.com/witnessfixture\n\ngo 1.27.4\n")
+	writeTestFile(t, root, "go.mod", "module example.com/witnessfixture\n\ngo 1.27.5\n")
 	writeTestFile(t, root, "a.go", "package a\nfunc {\n")
 	set := artifactCoverageWitnessSet(root, "a.go", "example.com/witnessfixture/a", "a")
 	_, err := witnessStatements(set, t.TempDir())
@@ -1563,7 +1563,7 @@ func TestArtifactCoverageWitnessStatementsRejectsInstrumentationFailure(t *testi
 
 func TestArtifactCoverageWitnessStatementsRejectsUnreadableMeta(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, root, "go.mod", "module example.com/witnessfixture\n\ngo 1.27.4\n")
+	writeTestFile(t, root, "go.mod", "module example.com/witnessfixture\n\ngo 1.27.5\n")
 	writeTestFile(t, root, "a.go", "package a\n\nfunc A() {}\n")
 	work := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(work, "meta"), 0o755); err != nil {
@@ -1581,7 +1581,7 @@ func TestArtifactCoverageWitnessStatementsRejectsUnreadableMeta(t *testing.T) {
 
 func TestArtifactCoverageWitnessStatementsTreatsDeclarationOnlyPackageAsEmpty(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, root, "go.mod", "module example.com/witnessfixture\n\ngo 1.27.4\n")
+	writeTestFile(t, root, "go.mod", "module example.com/witnessfixture\n\ngo 1.27.5\n")
 	writeTestFile(t, root, "decl.go", "package declonly\n\nconst Name = \"declonly\"\n\ntype Thing struct {\n\tValue int\n}\n")
 	set := artifactCoverageWitnessSet(root, "decl.go", "example.com/witnessfixture/declonly", "declonly")
 	statements, err := witnessStatements(set, t.TempDir())
@@ -1724,7 +1724,7 @@ func TestArtifactCoverageParseWitnessProfileRejectsDuplicateSourceMapping(t *tes
 
 func TestArtifactCoverageWitnessStatementsPropagatesMetaRemovalError(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, root, "go.mod", "module example.com/witnessfixture\n\ngo 1.27.4\n")
+	writeTestFile(t, root, "go.mod", "module example.com/witnessfixture\n\ngo 1.27.5\n")
 	writeTestFile(t, root, "a.go", "package a\n\nfunc A() {}\n")
 	work := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(work, "meta"), 0o755); err != nil {
@@ -1842,7 +1842,7 @@ func artifactCoverageWriteSelectedPair(t *testing.T, dir string, set SourceSet, 
 func TestArtifactCoverageMergeRejectsUnenumerableCheckoutSource(t *testing.T) {
 	isolateGitConfig(t)
 	root := t.TempDir()
-	writeTestFile(t, root, "go.mod", "module example.com/mergefixture\n\ngo 1.27.4\n")
+	writeTestFile(t, root, "go.mod", "module example.com/mergefixture\n\ngo 1.27.5\n")
 	writeTestFile(t, root, "fallthrough.go", "package fixture\n\nfunc F(x int) int {\n\tswitch x {\n\tcase 1:\n\t\tfallthrough\n\tcase 2:\n\t\treturn 2\n\t}\n\treturn 0\n}\n")
 	gitRun(t, root, "init", "-q")
 	gitRun(t, root, "config", "user.email", "fixture@example.invalid")

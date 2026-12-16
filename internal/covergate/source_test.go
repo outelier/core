@@ -404,11 +404,11 @@ func TestArtifactCoverageBaseEnvironmentKeepsMalformedEntry(t *testing.T) {
 }
 
 func TestParseGoEnvValidatesPlatform(t *testing.T) {
-	env, err := parseGoEnv(`{"GOMOD":"/tmp/go.mod","GOOS":"linux","GOARCH":"amd64","GOVERSION":"go1.27.4"}`)
+	env, err := parseGoEnv(`{"GOMOD":"/tmp/go.mod","GOOS":"linux","GOARCH":"amd64","GOVERSION":"go1.27.5"}`)
 	if err != nil {
 		t.Fatalf("parseGoEnv: %v", err)
 	}
-	if env.GOOS != "linux" || env.GOARCH != "amd64" || env.GOVERSION != "go1.27.4" {
+	if env.GOOS != "linux" || env.GOARCH != "amd64" || env.GOVERSION != "go1.27.5" {
 		t.Fatalf("parseGoEnv = %+v", env)
 	}
 
@@ -418,8 +418,8 @@ func TestParseGoEnvValidatesPlatform(t *testing.T) {
 		want string
 	}{
 		{name: "malformed", data: `{`, want: "decode go env"},
-		{name: "wrong GOOS", data: `{"GOOS":"","GOARCH":"amd64","GOVERSION":"go1.27.4"}`, want: "incomplete platform"},
-		{name: "wrong GOARCH", data: `{"GOOS":"linux","GOARCH":"","GOVERSION":"go1.27.4"}`, want: "incomplete platform"},
+		{name: "wrong GOOS", data: `{"GOOS":"","GOARCH":"amd64","GOVERSION":"go1.27.5"}`, want: "incomplete platform"},
+		{name: "wrong GOARCH", data: `{"GOOS":"linux","GOARCH":"","GOVERSION":"go1.27.5"}`, want: "incomplete platform"},
 		{name: "wrong version", data: `{"GOOS":"linux","GOARCH":"amd64","GOVERSION":""}`, want: "incomplete platform"},
 	}
 	for _, tt := range tests {
@@ -538,7 +538,7 @@ func TestSelectProductionPackagesRejectsInvalid(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestFile(t, root, "a.go", "package sample\n")
-	writeTestFile(t, root, "nested/go.mod", "module example.com/nested\n\ngo 1.27.4\n")
+	writeTestFile(t, root, "nested/go.mod", "module example.com/nested\n\ngo 1.27.5\n")
 	writeTestFile(t, root, "nested/n.go", "package nested\n")
 	modulePath := "example.com/fixture"
 

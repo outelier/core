@@ -68,9 +68,9 @@ lowercase 64-character hexadecimal.
 `name` is a unique portable basename. `path` is slash-separated, project-
 relative, and must be exactly `<directory>/<name>`, for example
 `dist/hello.txt`. Names are compared for case-fold collisions. Names may contain
-interior spaces, but may not be empty, `/`, `\\`, control characters, `.` or
-`..`, leading or trailing spaces or dots, Windows-reserved characters, or
-Windows device names. A name is at most 255 bytes and a path is at most 1024
+interior spaces and may begin with a dot, but may not be empty, `/`, `\\`,
+control characters, `.` or `..`, leading or trailing spaces, trailing dots,
+Windows-reserved characters, or Windows device names. A name is at most 255 bytes and a path is at most 1024
 bytes. The archive limits are 10,000 entries and 4 GiB aggregate uncompressed
 content.
 
@@ -88,15 +88,16 @@ platform-pair rule.
 
 ## Checksums
 
-`WriteChecksums` validates names and hashes before writing anything, sorts by
-portable `Name`, and writes one record per line:
+`WriteChecksums` validates slash-relative paths and hashes before writing anything,
+sorts by `Name`, and writes one record per line:
 
 ```text
 <64 lowercase hex sha256><two spaces><name>\n
 ```
 
-`ReadChecksums` accepts only that exact grammar. Records must be sorted by name,
-unique, terminated by LF, and use exactly two spaces. It rejects one space,
+`ReadChecksums` accepts only that exact grammar. Names may contain nested,
+portable slash-relative paths. Records must be sorted by name, unique, terminated
+by LF, and use exactly two spaces. It rejects one space,
 extra whitespace, uppercase or non-64-hex hashes, duplicate or case-fold-
 colliding names, unsorted records, and a missing final LF.
 
@@ -111,7 +112,8 @@ For example, the canonical checksum line is:
 `SumFile` and `Verify` use a confined resolver. `root` is the trust root and
 `directory` is the allowed output directory. The directory must be non-empty,
 relative, slash-separated, free of `..`, `.`, backslashes, volume names, and
-symlinks, and must resolve to a real directory below `root`.
+symlinks, and must resolve to a real directory below `root`. Dot-prefixed
+components such as `.outrelease` are allowed; `.` and `..` components are not.
 
 Each artifact path must remain inside `root/directory`. Absolute paths,
 traversal, `./`, backslashes, volume names, escaping symlinks, paths outside the
@@ -137,12 +139,13 @@ these APIs have no project-root argument. Use `SumFile` or `Verify` for confined
 reads of project-relative artifacts.
 
 Tar gzip archives use PAX headers, epoch modification time, uid and gid `0`,
-empty uname and gname, no extended attributes, and mode `0755` when `Mode` has
-any execute bit or `0644` otherwise. Gzip uses best compression, zero
+empty uname and gname, and no extended attributes. Each entry uses the permission
+bits supplied by `InputFile.Mode`; callers must supply the intended mode, including
+`0000` when no permissions are desired. Gzip uses best compression, zero
 modification time, `OS = 255`, and empty name and comment.
 
-Zip archives use deflate, the timestamp `1980-01-01T00:00:00Z`, normalized
-modes, sorted entries, and no extra fields or comments. Repeating a package
+Zip archives use deflate, the timestamp `1980-01-01T00:00:00Z`, the supplied
+permission bits, sorted entries, and no extra fields or comments. Repeating a package
 operation with the same inputs produces identical bytes.
 
 ## Canonical v1 fixture

@@ -19,7 +19,7 @@ const (
 	ReusableWorkflowName   = "Reusable Go CI"
 	CoverageJobID          = "coverage"
 	CoverageMergeJobID     = "coverage-merge"
-	RequiredGoVersion      = "1.27.4"
+	RequiredGoVersion      = "1.27.5"
 	SupportedWorkflowMajor = "v0"
 	ReusableWorkflowPath   = "outelier/core/.github/workflows/reusable-go-ci.yml"
 	ReusableWorkflowUse    = ReusableWorkflowPath + "@" + SupportedWorkflowMajor

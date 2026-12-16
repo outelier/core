@@ -12,7 +12,7 @@ func WriteChecksums(w io.Writer, artifacts []Artifact) error {
 	copyArtifacts := append([]Artifact(nil), artifacts...)
 	seen := make(map[string]string, len(copyArtifacts))
 	for _, artifact := range copyArtifacts {
-		if err := validateName(artifact.Name); err != nil {
+		if err := validateSlashPath(artifact.Name); err != nil {
 			return fmt.Errorf("checksum name %q: %w", artifact.Name, err)
 		}
 		if err := validateHash(artifact.SHA256); err != nil {
@@ -64,7 +64,7 @@ func ReadChecksums(r io.Reader) (map[string]string, error) {
 		if err := validateHash(digest); err != nil {
 			return nil, err
 		}
-		if err := validateName(name); err != nil {
+		if err := validateSlashPath(name); err != nil {
 			return nil, err
 		}
 		if name <= lastName {

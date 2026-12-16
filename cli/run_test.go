@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/outelier/core/config"
+	"github.com/outelier/core/lockx"
 )
 
 func TestRunPrintsVersion(t *testing.T) {
@@ -82,7 +85,7 @@ func TestRunInitWritesStarter(t *testing.T) {
 	app := &fakeApp{starter: []byte("version: 1\n")}
 	code, _, errOut := execute(t, app, "--cwd", dir, "init")
 	requireExit(t, code, ExitOK)
-	path := filepath.Join(dir, "outgit.yaml")
+	path := filepath.Join(dir, "outflow.yaml")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +119,7 @@ func TestRunInitExplicitUnifiedPathWrapsStarter(t *testing.T) {
 		path := filepath.Join(dir, name)
 		requireExit(t, executeCode(t, app, "--cwd", dir, "--config", path, "init"), ExitOK)
 		data, _ := os.ReadFile(path)
-		want := "outgit:\n  version: 1\n  name: x\n"
+		want := "outflow:\n  version: 1\n  name: x\n"
 		if string(data) != want {
 			t.Fatalf("%s data=%q", name, data)
 		}
@@ -127,14 +130,14 @@ func TestRunInitDryRunDoesNotWrite(t *testing.T) {
 	dir := t.TempDir()
 	app := &fakeApp{starter: []byte("version: 1\n")}
 	requireExit(t, executeCode(t, app, "--cwd", dir, "--dry-run", "init"), ExitOK)
-	if _, err := os.Stat(filepath.Join(dir, "outgit.yaml")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(dir, "outflow.yaml")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stat err=%v", err)
 	}
 }
 
 func TestRunInitUsesAtomicCreate(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(dir, "outgit.yaml")
+	target := filepath.Join(dir, "outflow.yaml")
 	victim := filepath.Join(dir, "victim")
 	if err := os.WriteFile(victim, []byte("unchanged"), 0o644); err != nil {
 		t.Fatal(err)
@@ -149,9 +152,94 @@ func TestRunInitUsesAtomicCreate(t *testing.T) {
 	}
 }
 
+func TestRunInitCreatesMissingParents(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configPath string
+		want       string
+	}{
+		{name: "dedicated", configPath: filepath.Join("nested", "deeper", "custom.yaml"), want: "version: 1\n"},
+		{name: "unified", configPath: filepath.Join("nested", "deeper", "outelier.yaml"), want: "outflow:\n  version: 1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			app := &fakeApp{starter: []byte("version: 1\n")}
+			code, _, errOut := execute(t, app, "--cwd", dir, "--config", tc.configPath, "init")
+			requireExit(t, code, ExitOK)
+			path := filepath.Join(dir, tc.configPath)
+			if data := readFile(t, path); string(data) != tc.want {
+				t.Fatalf("data=%q, want %q", data, tc.want)
+			}
+			if !strings.Contains(errOut, path) {
+				t.Fatalf("err=%q missing %q", errOut, path)
+			}
+		})
+	}
+	t.Run("non-directory parent", func(t *testing.T) {
+		dir := t.TempDir()
+		blocker := filepath.Join(dir, "blocker")
+		if err := os.WriteFile(blocker, []byte("not a directory"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code := executeCode(t, &fakeApp{starter: []byte("version: 1\n")}, "--cwd", dir, "--config", filepath.Join("blocker", "outflow.yaml"), "init")
+		requireExit(t, code, ExitError)
+		if data := readFile(t, blocker); string(data) != "not a directory" {
+			t.Fatalf("blocker=%q", data)
+		}
+		if _, err := os.Stat(filepath.Join(blocker, "outflow.yaml")); err == nil {
+			t.Fatal("starter file was created beneath non-directory parent")
+		}
+	})
+}
+
+func TestRunInitDryRunDoesNotCreateParents(t *testing.T) {
+	for _, name := range []string{"custom.yaml", "outelier.yaml", "out.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			configPath := filepath.Join("missing", "nested", name)
+			code, out, errOut := execute(t, &fakeApp{starter: []byte("version: 1\n")}, "--json", "--dry-run", "--cwd", dir, "--config", configPath, "init")
+			requireExit(t, code, ExitOK)
+			if errOut != "" {
+				t.Fatalf("err=%q", errOut)
+			}
+			var got initResult
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatalf("decode init output %q: %v", out, err)
+			}
+			if got.SchemaVersion != 1 || got.Path != filepath.Join(dir, configPath) {
+				t.Fatalf("init output = %s", out)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("stat err=%v", err)
+			}
+		})
+	}
+}
+
+func TestRunInitExistingUnifiedWithoutSectionIsNotOverwritten(t *testing.T) {
+	for _, name := range []string{"outelier.yaml", "out.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, name)
+			original := []byte("other: value\n")
+			if err := os.WriteFile(path, original, 0o640); err != nil {
+				t.Fatal(err)
+			}
+			code, out, errOut := execute(t, &fakeApp{starter: []byte("version: 1\n")}, "--cwd", dir, "--config", path, "init")
+			requireExit(t, code, ExitError)
+			if out != "" || errOut == "" {
+				t.Fatalf("out=%q err=%q", out, errOut)
+			}
+			if data := readFile(t, path); string(data) != string(original) {
+				t.Fatalf("data=%q, want %q", data, original)
+			}
+		})
+	}
+}
+
 func TestRunValidateUsesResolvedSection(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "outgit.yaml")
+	path := filepath.Join(dir, "outflow.yaml")
 	if err := os.WriteFile(path, []byte("version: 1\nname: test\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +255,7 @@ func TestRunValidateUsesResolvedSection(t *testing.T) {
 
 func TestRunValidateDoesNotMutate(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "outgit.yaml")
+	path := filepath.Join(dir, "outflow.yaml")
 	data := []byte("version: 1\n")
 	if err := os.WriteFile(path, data, 0o640); err != nil {
 		t.Fatal(err)
@@ -207,7 +295,7 @@ func TestRunDoctorFailure(t *testing.T) {
 
 func TestRunJSONErrorKeepsStdoutEmpty(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "outgit.yaml"), []byte("version: [\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: [\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errOut := execute(t, &fakeApp{validateErr: errors.New("malformed configuration")}, "--json", "--cwd", dir, "config", "validate")
@@ -218,12 +306,93 @@ func TestRunJSONErrorKeepsStdoutEmpty(t *testing.T) {
 }
 
 func TestRunMapsExitCodes(t *testing.T) {
+	held := &lockx.HeldError{Owner: &lockx.Owner{
+		PID:       4242,
+		Command:   "outflow run-on-staged",
+		StartedAt: time.Date(2026, 12, 14, 10, 11, 12, 0, time.UTC),
+		Hostname:  "build-host",
+	}}
 	for _, tc := range []struct {
-		name string
-		err  error
-		want int
-	}{{"nil", nil, ExitOK}, {"usage", &UsageError{Err: errors.New("bad")}, ExitUsage}, {"recovery", &RecoveryError{Err: errors.New("recover")}, ExitRecovery}, {"error", errors.New("fail"), ExitError}} {
-		t.Run(tc.name, func(t *testing.T) { requireExit(t, executeCode(t, &fakeApp{runErr: tc.err}, "run"), tc.want) })
+		name   string
+		err    error
+		want   int
+		stderr []string
+	}{
+		{name: "nil", err: nil, want: ExitOK},
+		{name: "usage", err: &UsageError{Err: errors.New("bad")}, want: ExitUsage},
+		{name: "recovery", err: &RecoveryError{Err: errors.New("recover")}, want: ExitRecovery},
+		{name: "error", err: errors.New("fail"), want: ExitError},
+		{name: "held", err: lockx.ErrHeld, want: ExitLock, stderr: []string{"lock is held"}},
+		{name: "held error", err: held, want: ExitLock, stderr: []string{"pid=4242", `command="outflow run-on-staged"`, "started_at=2026-12-14T10:11:12Z", `hostname="build-host"`}},
+		{name: "held nested in recovery", err: &RecoveryError{Err: fmt.Errorf("lease busy: %w", held)}, want: ExitLock, stderr: []string{"lease busy", "pid=4242", `command="outflow run-on-staged"`, "started_at=2026-12-14T10:11:12Z", `hostname="build-host"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := execute(t, &fakeApp{runErr: tc.err}, "run")
+			requireExit(t, code, tc.want)
+			if out != "" {
+				t.Fatalf("out=%q", out)
+			}
+			for _, fragment := range tc.stderr {
+				if !strings.Contains(errOut, fragment) {
+					t.Fatalf("err=%q missing %q", errOut, fragment)
+				}
+			}
+		})
+	}
+	t.Run("json held keeps stdout empty", func(t *testing.T) {
+		code, out, errOut := execute(t, &fakeApp{runErr: &RecoveryError{Err: fmt.Errorf("lease busy: %w", held)}}, "--json", "run")
+		requireExit(t, code, ExitLock)
+		if out != "" {
+			t.Fatalf("out=%q", out)
+		}
+		if !strings.Contains(errOut, "pid=4242") || strings.Contains(errOut, `"schema_version"`) || strings.Contains(errOut, `"lock_held"`) {
+			t.Fatalf("err=%q", errOut)
+		}
+	})
+}
+
+func TestRunMapsProductExitCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		want   int
+		stderr string
+	}{
+		{name: "remote or manual action", err: &ExitCodeError{Code: 10, Err: errors.New("push required")}, want: 10, stderr: "push required"},
+		{name: "unknown state", err: &ExitCodeError{Code: 20, Err: errors.New("unknown state")}, want: 20, stderr: "unknown state"},
+		{name: "wrapped product code", err: fmt.Errorf("publish failed: %w", &ExitCodeError{Code: 10, Err: errors.New("push required")}), want: 10, stderr: "publish failed: push required"},
+		{name: "lower boundary code", err: &ExitCodeError{Code: 1, Err: errors.New("lower")}, want: 1, stderr: "lower"},
+		{name: "upper boundary code", err: &ExitCodeError{Code: 255, Err: errors.New("upper")}, want: 255, stderr: "upper"},
+		{name: "zero code", err: &ExitCodeError{Code: 0, Err: errors.New("zero")}, want: ExitError, stderr: "zero"},
+		{name: "nil underlying error", err: &ExitCodeError{Code: 10}, want: ExitError, stderr: "exit code error"},
+		{name: "wrapped nil underlying error", err: fmt.Errorf("outer: %w", &ExitCodeError{Code: 10}), want: ExitError, stderr: "outer: exit code error"},
+		{name: "typed nil receiver", err: (*ExitCodeError)(nil), want: ExitError, stderr: "exit code error"},
+		{name: "wrapped typed nil receiver", err: fmt.Errorf("outer: %w", (*ExitCodeError)(nil)), want: ExitError, stderr: "outer: exit code error"},
+		{name: "outer invalid code wraps valid code", err: &ExitCodeError{Code: 0, Err: &ExitCodeError{Code: 10, Err: errors.New("inner")}}, want: ExitError, stderr: "inner"},
+		{name: "negative code", err: &ExitCodeError{Code: -1, Err: errors.New("negative")}, want: ExitError, stderr: "negative"},
+		{name: "out of range code", err: &ExitCodeError{Code: 256, Err: errors.New("too large")}, want: ExitError, stderr: "too large"},
+		{name: "wrapped invalid code", err: fmt.Errorf("outer: %w", &ExitCodeError{Code: 0, Err: errors.New("zero")}), want: ExitError, stderr: "outer: zero"},
+		{name: "usage wraps product code", err: &UsageError{Err: &ExitCodeError{Code: 10, Err: errors.New("manual")}}, want: ExitUsage, stderr: "manual"},
+		{name: "product code wraps usage", err: &ExitCodeError{Code: 10, Err: &UsageError{Err: errors.New("bad usage")}}, want: ExitUsage, stderr: "bad usage"},
+		{name: "product code wraps lock", err: &ExitCodeError{Code: 10, Err: lockx.ErrHeld}, want: ExitLock, stderr: "lock is held"},
+		{name: "product code wraps recovery", err: &ExitCodeError{Code: 10, Err: &RecoveryError{Err: errors.New("recover")}}, want: ExitRecovery, stderr: "recover"},
+		{name: "recovery wraps lock and product code", err: &RecoveryError{Err: &ExitCodeError{Code: 10, Err: lockx.ErrHeld}}, want: ExitLock, stderr: "lock is held"},
+		{name: "join usage beats product code", err: errors.Join(&ExitCodeError{Code: 10, Err: errors.New("joined")}, &UsageError{Err: errors.New("joined usage")}), want: ExitUsage, stderr: "joined usage"},
+		{name: "join lock beats product code", err: errors.Join(&ExitCodeError{Code: 10, Err: errors.New("joined")}, lockx.ErrHeld), want: ExitLock, stderr: "lock is held"},
+		{name: "join recovery beats product code", err: errors.Join(&ExitCodeError{Code: 10, Err: errors.New("joined")}, &RecoveryError{Err: errors.New("joined recovery")}), want: ExitRecovery, stderr: "joined recovery"},
+		{name: "join first invalid code stays general", err: errors.Join(&ExitCodeError{Code: 0, Err: errors.New("first")}, &ExitCodeError{Code: 10, Err: errors.New("second")}), want: ExitError, stderr: "first"},
+		{name: "normal error", err: errors.New("fail"), want: ExitError, stderr: "fail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := execute(t, &fakeApp{runErr: tc.err}, "run")
+			requireExit(t, code, tc.want)
+			if out != "" {
+				t.Fatalf("out=%q", out)
+			}
+			if !strings.Contains(errOut, tc.stderr) {
+				t.Fatalf("err=%q missing %q", errOut, tc.stderr)
+			}
+		})
 	}
 }
 
@@ -257,7 +426,7 @@ func TestRunAcceptsNoColor(t *testing.T) {
 
 func TestRunDoesNotLeakSecret(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "outgit.yaml"), []byte("token: s3cr3t-value\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("token: s3cr3t-value\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	app := &fakeApp{validateErr: errors.New("token: s3cr3t-value")}
@@ -311,7 +480,7 @@ func TestRunRejectsInvalidAndMultipleJSON(t *testing.T) {
 
 func TestRunConfigValidateHumanSuccessStderr(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "outgit.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errOut := execute(t, &fakeApp{}, "--cwd", dir, "config", "validate")
@@ -323,7 +492,7 @@ func TestRunConfigValidateHumanSuccessStderr(t *testing.T) {
 
 func TestRunConfigValidateQuiet(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "outgit.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errOut := execute(t, &fakeApp{}, "--quiet", "--cwd", dir, "config", "validate")
@@ -400,7 +569,7 @@ func TestRunNilStreamsAndConfigError(t *testing.T) {
 	}
 	app := &fakeApp{validateErr: &config.Error{Path: "secret", Err: errors.New("token: s3cr3t-value")}}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "outgit.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, _, errOut := execute(t, app, "--cwd", dir, "config", "validate")
@@ -452,7 +621,7 @@ func TestRunAdditionalOutputAndOpenBranches(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &got); err != nil {
 			t.Fatalf("decode init output %q: %v", out, err)
 		}
-		if len(got) != 2 || got["schema_version"] != float64(1) || got["path"] != filepath.Join(dir, "outgit.yaml") {
+		if len(got) != 2 || got["schema_version"] != float64(1) || got["path"] != filepath.Join(dir, "outflow.yaml") {
 			t.Fatalf("init output = %s", out)
 		}
 	}
@@ -472,7 +641,7 @@ func TestRunAdditionalOutputAndOpenBranches(t *testing.T) {
 
 func TestRunValidateJSON(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "outgit.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, out, _ := execute(t, &fakeApp{}, "--json", "--cwd", dir, "config", "validate")
