@@ -17,5 +17,6 @@ removed by Git are ignored.
 Run `git config --local core.hooksPath .githooks` only when there is no hook
 configuration or active hook. Otherwise integrate the shim without replacing
 active hooks. CI checks `base..head` for pull requests and `before..after` for
-pushes to `main`; on a first push it checks all commits reachable from `after`.
-The hosted check blocks merges only when required in repository settings.
+pushes to `main`; on a first push or when the previous tip is unavailable after
+a history rewrite, it checks every commit reachable from `after`. The hosted
+check blocks merges only when required in repository settings.
