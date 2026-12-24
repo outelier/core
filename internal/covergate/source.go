@@ -495,8 +495,13 @@ func baseEnvironment(env []string, keepGOENV bool) []string {
 		"GOPPC64":      true,
 		"GORISCV64":    true,
 		"GOWASM":       true,
-		HitsEnvVar:     true,
-		HitsDirEnvVar:  true,
+		// PWD may spell the child's working directory through a symlink. Go
+		// prefers it over cmd.Dir, which would name files differently from
+		// the collector's canonicalized overlay keys, so let Go derive the
+		// physical directory itself.
+		"PWD":         true,
+		HitsEnvVar:    true,
+		HitsDirEnvVar: true,
 	}
 	if keepGOENV {
 		delete(drop, "GOENV")

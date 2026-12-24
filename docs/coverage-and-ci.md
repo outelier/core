@@ -84,7 +84,12 @@ toolchains.
 The collector also freezes `GOFLAGS`, `GOWORK`, `GO111MODULE`, `GOOS`,
 `GOARCH`, `GOTOOLCHAIN=local`, experiment/debug overrides, and the coverage hit
 variables before selecting sources, so inherited environment settings cannot
-silently change the reported set or select a different Go toolchain.
+silently change the reported set or select a different Go toolchain. It drops
+inherited `PWD` as well. On Unix, `PWD` may spell the working directory through
+a symlink; honoring it would make Go name overlay sources by that alias while
+the collector canonicalizes the overlay keys. Each Go subprocess therefore
+derives its physical working directory from its configured command directory,
+so decision hits are recorded for the expected identities on every platform.
 
 Verification and the collector's frozen measurement environment use the same
 toolchain setting: `GOTOOLCHAIN=local`. The frozen environment constrains only

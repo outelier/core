@@ -403,6 +403,34 @@ func TestArtifactCoverageBaseEnvironmentKeepsMalformedEntry(t *testing.T) {
 	t.Fatalf("baseEnvironment dropped an environment entry without '=': %v", env)
 }
 
+// Inherited PWD can name the child's working directory through a symlink while
+// the collector canonicalizes overlay keys. Dropping PWD makes Go derive the
+// physical working directory from cmd.Dir, while unrelated policy survives.
+func TestArtifactCoverageBaseEnvironmentDropsPWD(t *testing.T) {
+	for _, keepGOENV := range []bool{false, true} {
+		env := baseEnvironment([]string{
+			"PWD=/var/folders/symlink-spelling",
+			"GOPROXY=https://proxy.example",
+			"GOTOOLCHAIN=auto",
+			"COVERGATE_UNRELATED=keep",
+		}, keepGOENV)
+		for _, entry := range env {
+			if strings.HasPrefix(entry, "PWD=") {
+				t.Fatalf("baseEnvironment(keepGOENV=%v) kept inherited PWD: %v", keepGOENV, env)
+			}
+		}
+		if got := environmentValue(env, "GOPROXY"); got != "https://proxy.example" {
+			t.Fatalf("baseEnvironment(keepGOENV=%v) GOPROXY = %q", keepGOENV, got)
+		}
+		if got := environmentValue(env, "GOTOOLCHAIN"); got != "local" {
+			t.Fatalf("baseEnvironment(keepGOENV=%v) GOTOOLCHAIN = %q", keepGOENV, got)
+		}
+		if got := environmentValue(env, "COVERGATE_UNRELATED"); got != "keep" {
+			t.Fatalf("baseEnvironment(keepGOENV=%v) unrelated entry = %q", keepGOENV, got)
+		}
+	}
+}
+
 func TestParseGoEnvValidatesPlatform(t *testing.T) {
 	env, err := parseGoEnv(`{"GOMOD":"/tmp/go.mod","GOOS":"linux","GOARCH":"amd64","GOVERSION":"go1.27.5"}`)
 	if err != nil {
