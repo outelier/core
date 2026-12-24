@@ -223,7 +223,7 @@ func TestValidateInventoryRequiresFrozenBuildConfig(t *testing.T) {
 		{name: "statement flags", mutate: func(b *BuildEnvironment) { b.StatementGOFLAGS = "-cover" }},
 		{name: "statement flags empty", mutate: func(b *BuildEnvironment) { b.StatementGOFLAGS = "" }},
 		{name: "goenv enabled", mutate: func(b *BuildEnvironment) { b.GOENV = "" }},
-		{name: "toolchain forced", mutate: func(b *BuildEnvironment) { b.GOTOOLCHAIN = "local" }},
+		{name: "toolchain auto", mutate: func(b *BuildEnvironment) { b.GOTOOLCHAIN = "auto" }},
 		{name: "goexperiment", mutate: func(b *BuildEnvironment) { b.GOEXPERIMENT = "x" }},
 		{name: "godebug", mutate: func(b *BuildEnvironment) { b.GODEBUG = "x" }},
 	}

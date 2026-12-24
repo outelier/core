@@ -44,6 +44,36 @@ func TestChecksumsExactTwoSpacesSortedAndLF(t *testing.T) {
 	}
 }
 
+func TestWriteChecksumsEmitsArtifactNameNotPath(t *testing.T) {
+	artifacts := []Artifact{
+		{Name: "hello.txt", Path: "dist/hello.txt", SHA256: strings.Repeat("a", 64)},
+		{Name: "nested/other.txt", Path: "../not-used/other.txt", SHA256: strings.Repeat("b", 64)},
+	}
+	var output bytes.Buffer
+	if err := WriteChecksums(&output, artifacts); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("a", 64) + "  hello.txt\n" + strings.Repeat("b", 64) + "  nested/other.txt\n"
+	if output.String() != want {
+		t.Fatalf("got %q, want %q", output.String(), want)
+	}
+	got, err := ReadChecksums(bytes.NewReader(output.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(artifacts) {
+		t.Fatalf("round trip size = %d, want %d", len(got), len(artifacts))
+	}
+	for _, artifact := range artifacts {
+		if got[artifact.Name] != artifact.SHA256 {
+			t.Fatalf("round trip %q = %q, want %q", artifact.Name, got[artifact.Name], artifact.SHA256)
+		}
+		if _, ok := got[artifact.Path]; ok {
+			t.Fatalf("checksum record used path %q instead of name %q", artifact.Path, artifact.Name)
+		}
+	}
+}
+
 func TestWriteChecksumsValidatesBeforeWriting(t *testing.T) {
 	cases := [][]Artifact{
 		{{Name: "", SHA256: strings.Repeat("a", 64)}},

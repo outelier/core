@@ -34,6 +34,7 @@ const (
 	reusableRefEnv       = "CORE_COVERGATE_REF"
 	pinnedJustVersion    = "1.59.0"
 	validateInputsStepID = "Validate inputs"
+	verifyGoStepID       = "Verify Go toolchain"
 	matrixGuardStepID    = "Require successful coverage matrix"
 	mergeStepID          = "Verify six-platform coverage"
 	mergeCondition       = "${{ !cancelled() }}"
@@ -77,7 +78,30 @@ var (
 	exactGoVersionPattern     = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 	canonicalModuleTagPattern = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$`)
 	versionRefPattern         = regexp.MustCompile(`^v?[0-9]+(\.[0-9]+){0,2}$`)
+	githubExpressionStart     = regexp.MustCompile(`\$\s*\{\s*\{`)
+	secretsReferencePattern   = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])secrets([^A-Za-z0-9_]|$)`)
 )
+
+var inputValidationLines = []string{
+	`set -euo pipefail`,
+	`if [[ ! "$INPUT_GO_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then`,
+	`echo "go-version must be an exact Go toolchain version" >&2`,
+	`exit 1`,
+	`fi`,
+	`if [[ ! "$INPUT_CORE_REF" =~ ` + canonicalModuleTagPattern.String() + ` ]]; then`,
+	`echo "core-ref must be an exact SemVer Go module tag" >&2`,
+	`exit 1`,
+	`fi`,
+}
+
+var verifyGoLines = []string{
+	`set -euo pipefail`,
+	`got="$(go env GOVERSION)"`,
+	`if [ "$got" != "$EXPECTED_GO_VERSION" ]; then`,
+	`echo "effective Go version was $got, want $EXPECTED_GO_VERSION" >&2`,
+	`exit 1`,
+	`fi`,
+}
 
 var matrixGuardLines = []string{
 	`set -euo pipefail`,
@@ -486,7 +510,7 @@ func validateCoverageJob(doc, jobs map[string]any, reusable bool) error {
 		return err
 	}
 
-	checkoutIndex, setupGoIndex, setupJustIndex, validateIndex, checkIndex, uploadIndex := -1, -1, -1, -1, -1, -1
+	checkoutIndex, setupGoIndex, setupJustIndex, validateIndex, verifyGoIndex, checkIndex, uploadIndex := -1, -1, -1, -1, -1, -1, -1
 	for index, rawStep := range steps {
 		step, err := mappingValue(rawStep, fmt.Sprintf("coverage step %d", index))
 		if err != nil {
@@ -541,8 +565,8 @@ func validateCoverageJob(doc, jobs map[string]any, reusable bool) error {
 			return err
 		}
 		if hasRun {
-			if strings.Contains(run, "${{ inputs.") || strings.Contains(run, "${{ secrets.") {
-				return errors.New("covergate: coverage step interpolates inputs or secrets into a shell")
+			if githubExpressionStart.MatchString(run) {
+				return errors.New("covergate: coverage step interpolates inputs or secrets into a shell; GitHub expressions are not allowed in run scripts")
 			}
 			if err := rejectCoreSourceWork(run, reusable); err != nil {
 				return err
@@ -563,22 +587,44 @@ func validateCoverageJob(doc, jobs map[string]any, reusable bool) error {
 						return err
 					}
 				}
-			}
-			if name, ok := step["name"].(string); ok && name == validateInputsStepID {
-				validateIndex = index
-				if err := rejectStepMask(step, "input validation"); err != nil {
+				if err := requireStepEnv(step, "GOTOOLCHAIN", "local"); err != nil {
 					return err
 				}
-				if !strings.Contains(run, "INPUT_GO_VERSION") || !strings.Contains(run, "INPUT_CORE_REF") {
-					return errors.New("covergate: input validation must check both input values")
-				}
+			}
+		}
+		name, _ := step["name"].(string)
+		switch name {
+		case validateInputsStepID:
+			if validateIndex >= 0 {
+				return errors.New("covergate: coverage job has more than one input validation step")
+			}
+			validateIndex = index
+			if !hasRun {
+				return errors.New("covergate: input validation must run a script")
+			}
+			if err := validateInputStep(step, run); err != nil {
+				return err
+			}
+		case verifyGoStepID:
+			if verifyGoIndex >= 0 {
+				return errors.New("covergate: coverage job has more than one Go toolchain verification step")
+			}
+			verifyGoIndex = index
+			if !hasRun {
+				return errors.New("covergate: Go toolchain verification must run a script")
+			}
+			if err := validateVerifyGoStep(step, run, reusable); err != nil {
+				return err
 			}
 		}
 	}
 	if checkoutIndex < 0 || setupGoIndex < 0 || setupJustIndex < 0 || checkIndex < 0 || uploadIndex < 0 {
 		return errors.New("covergate: coverage job requires checkout, setup-go, setup-just, just check, and artifact upload")
 	}
-	if checkoutIndex > setupGoIndex || setupGoIndex > setupJustIndex || setupJustIndex > checkIndex || checkIndex > uploadIndex {
+	if verifyGoIndex < 0 {
+		return errors.New("covergate: coverage job must verify effective Go toolchain")
+	}
+	if checkoutIndex > setupGoIndex || setupGoIndex > verifyGoIndex || verifyGoIndex > setupJustIndex || setupJustIndex > checkIndex || checkIndex > uploadIndex {
 		return errors.New("covergate: coverage steps are out of order")
 	}
 	if reusable {
@@ -821,7 +867,7 @@ func validateMergeJob(doc, mergeValue any, reusable bool) error {
 	if err != nil {
 		return err
 	}
-	checkoutIndex, setupGoIndex, downloadIndex, guardIndex, mergeIndex := -1, -1, -1, -1, -1
+	checkoutIndex, setupGoIndex, downloadIndex, guardIndex, mergeIndex, validateIndex, verifyGoIndex := -1, -1, -1, -1, -1, -1, -1
 	for index, rawStep := range steps {
 		step, err := mappingValue(rawStep, fmt.Sprintf("coverage-merge step %d", index))
 		if err != nil {
@@ -868,8 +914,8 @@ func validateMergeJob(doc, mergeValue any, reusable bool) error {
 			return err
 		}
 		if hasRun {
-			if strings.Contains(run, "${{ inputs.") || strings.Contains(run, "${{ secrets.") {
-				return errors.New("covergate: coverage-merge interpolates inputs or secrets into a shell")
+			if githubExpressionStart.MatchString(run) {
+				return errors.New("covergate: coverage-merge interpolates inputs or secrets into a shell; GitHub expressions are not allowed in run scripts")
 			}
 			if err := rejectCoreSourceWork(run, reusable); err != nil {
 				return err
@@ -883,6 +929,28 @@ func validateMergeJob(doc, mergeValue any, reusable bool) error {
 			continue
 		}
 		switch name {
+		case validateInputsStepID:
+			if validateIndex >= 0 {
+				return errors.New("covergate: coverage-merge has more than one input validation step")
+			}
+			validateIndex = index
+			if !hasRun {
+				return errors.New("covergate: input validation must run a script")
+			}
+			if err := validateInputStep(step, run); err != nil {
+				return err
+			}
+		case verifyGoStepID:
+			if verifyGoIndex >= 0 {
+				return errors.New("covergate: coverage-merge has more than one Go toolchain verification step")
+			}
+			verifyGoIndex = index
+			if !hasRun {
+				return errors.New("covergate: Go toolchain verification must run a script")
+			}
+			if err := validateVerifyGoStep(step, run, reusable); err != nil {
+				return err
+			}
 		case matrixGuardStepID:
 			if guardIndex >= 0 {
 				return errors.New("covergate: coverage-merge has more than one matrix guard")
@@ -922,6 +990,9 @@ func validateMergeJob(doc, mergeValue any, reusable bool) error {
 					return err
 				}
 			}
+			if err := requireStepEnv(step, "GOTOOLCHAIN", "local"); err != nil {
+				return err
+			}
 			if err := validateMergeCommand(run, reusable); err != nil {
 				return err
 			}
@@ -930,8 +1001,19 @@ func validateMergeJob(doc, mergeValue any, reusable bool) error {
 	if checkoutIndex < 0 || setupGoIndex < 0 || downloadIndex < 0 || guardIndex < 0 || mergeIndex < 0 {
 		return errors.New("covergate: coverage-merge requires checkout, setup-go, artifact download, matrix guard, and merge")
 	}
-	if checkoutIndex > setupGoIndex || setupGoIndex > downloadIndex || downloadIndex > guardIndex || guardIndex > mergeIndex {
+	if verifyGoIndex < 0 {
+		return errors.New("covergate: coverage-merge must verify effective Go toolchain")
+	}
+	if checkoutIndex > setupGoIndex || setupGoIndex > verifyGoIndex || verifyGoIndex > downloadIndex || downloadIndex > guardIndex || guardIndex > mergeIndex {
 		return errors.New("covergate: coverage-merge steps are out of order")
+	}
+	if reusable {
+		if validateIndex < 0 {
+			return errors.New("covergate: coverage-merge must validate inputs before use")
+		}
+		if validateIndex < checkoutIndex || validateIndex > setupGoIndex {
+			return errors.New("covergate: coverage-merge input validation must run after checkout and before setup-go")
+		}
 	}
 	return nil
 }
@@ -973,6 +1055,60 @@ func validateMergeCommand(run string, reusable bool) error {
 		want = pinnedMergeCommand
 	}
 	return validateExactCommand(run, want, "coverage-merge")
+}
+
+func validateInputStep(step map[string]any, run string) error {
+	if err := rejectStepMask(step, "input validation"); err != nil {
+		return err
+	}
+	if !strings.Contains(run, "INPUT_GO_VERSION") || !strings.Contains(run, "INPUT_CORE_REF") {
+		return errors.New("covergate: input validation must check both input values")
+	}
+	if err := requireStepEnv(step, "INPUT_GO_VERSION", "${{ inputs.go-version }}"); err != nil {
+		return err
+	}
+	if err := requireStepEnv(step, "INPUT_CORE_REF", "${{ inputs.core-ref }}"); err != nil {
+		return err
+	}
+	if err := requireBashShell(step, "input validation"); err != nil {
+		return err
+	}
+	return validateExactScript(run, inputValidationLines, "input validation")
+}
+
+func validateVerifyGoStep(step map[string]any, run string, reusable bool) error {
+	if err := rejectStepMask(step, "Go toolchain verification"); err != nil {
+		return err
+	}
+	expected := "go" + RequiredGoVersion
+	if reusable {
+		expected = "go${{ inputs.go-version }}"
+	}
+	if err := requireStepEnv(step, "GOTOOLCHAIN", "local"); err != nil {
+		return err
+	}
+	if err := requireStepEnv(step, "EXPECTED_GO_VERSION", expected); err != nil {
+		return err
+	}
+	if err := requireBashShell(step, "Go toolchain verification"); err != nil {
+		return err
+	}
+	return validateExactScript(run, verifyGoLines, "Go toolchain verification")
+}
+
+func requireBashShell(step map[string]any, field string) error {
+	raw, ok := step["shell"]
+	if !ok {
+		return fmt.Errorf("covergate: %s must declare shell: bash", field)
+	}
+	shell, err := stringValue(raw, field+" shell")
+	if err != nil {
+		return err
+	}
+	if shell != "bash" {
+		return fmt.Errorf("covergate: %s shell = %q, want bash", field, shell)
+	}
+	return nil
 }
 
 func rejectStepMask(step map[string]any, field string) error {
@@ -1027,7 +1163,15 @@ func approvedSurroundingCommand(line string) bool {
 	if !strings.HasPrefix(line, "test ") && !strings.HasPrefix(line, "[ ") {
 		return false
 	}
-	return !strings.ContainsAny(line, "|&;`") && !strings.Contains(line, "$(")
+	if strings.ContainsAny(line, "|&;`\\") {
+		return false
+	}
+	for _, forbidden := range []string{"$(", "<(", ">("} {
+		if strings.Contains(line, forbidden) {
+			return false
+		}
+	}
+	return true
 }
 
 func validateExactScript(script string, want []string, field string) error {
@@ -1146,11 +1290,44 @@ func rejectSecrets(value any, field string) error {
 			}
 		}
 	case string:
-		if strings.Contains(typed, "${{ secrets.") {
+		if containsSecretsReference(typed) {
 			return fmt.Errorf("covergate: %s must not reference secrets", field)
 		}
 	}
 	return nil
+}
+
+func containsSecretsReference(value string) bool {
+	for {
+		loc := githubExpressionStart.FindStringIndex(value)
+		if loc == nil {
+			return false
+		}
+		remainder := value[loc[1]:]
+		end := expressionEnd(remainder)
+		if end < 0 {
+			return secretsReferencePattern.MatchString(remainder)
+		}
+		if secretsReferencePattern.MatchString(remainder[:end]) {
+			return true
+		}
+		value = remainder[end+2:]
+	}
+}
+
+func expressionEnd(text string) int {
+	quoted := false
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '\'':
+			quoted = !quoted
+		case '}':
+			if !quoted && strings.HasPrefix(text[i:], "}}") {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 func rejectContinueOnError(value any, field string) error {

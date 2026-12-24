@@ -454,9 +454,6 @@ func TestAcquireTruncatesExistingMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := closer.Close(); err != nil {
-		t.Fatal(err)
-	}
 	metadata, err := readMetadataFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -465,6 +462,324 @@ func TestAcquireTruncatesExistingMetadata(t *testing.T) {
 		t.Fatalf("metadata length = %d, want truncated below 3000", len(metadata))
 	}
 	assertValidMetadataJSON(t, metadata)
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReleaseClearsOwnerMetadata(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lease.lock")
+	command := "outflow verify"
+	closer, err := Acquire(path, command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := readMetadataFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertValidMetadataJSON(t, metadata)
+	var owner Owner
+	if err := json.Unmarshal(metadata, &owner); err != nil {
+		t.Fatalf("decode owner metadata: %v", err)
+	}
+	if owner.PID != os.Getpid() || owner.Command != command || owner.Hostname == "" {
+		t.Fatalf("owner = %#v, want pid=%d command=%q with hostname", owner, os.Getpid(), command)
+	}
+	if owner.StartedAt.IsZero() {
+		t.Fatal("owner started_at is zero")
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("lock mode = %s, want regular file", info.Mode())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("metadata after close = %q (%d bytes), want exactly empty", data, len(data))
+	}
+}
+
+func TestContentionAfterNormalReleaseReportsNoPreviousOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lease.lock")
+	firstCommand := "outflow verify"
+	first, err := Acquire(path, firstCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h := startRawHolder(t, path, nil, "hold")
+	closer, err := Acquire(path, "outflow hooks")
+	if closer != nil {
+		t.Fatalf("contending acquire returned closer %v", closer)
+	}
+	if !errors.Is(err, ErrHeld) {
+		t.Fatalf("contending acquire error = %v, want ErrHeld", err)
+	}
+	var held *HeldError
+	if !errors.As(err, &held) {
+		t.Fatalf("contending acquire error = %T, want *HeldError", err)
+	}
+	if held.Owner != nil {
+		t.Fatalf("contending acquire owner = %#v, want nil", held.Owner)
+	}
+	if strings.Contains(err.Error(), firstCommand) || strings.Contains(err.Error(), "pid=") {
+		t.Fatalf("contending acquire error = %q, must not name previous owner", err)
+	}
+	h.release(t)
+}
+
+func TestWriteOwnerMetadataReplacesPriorBytes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lease.lock")
+	old := append([]byte(validOwnerJSON), bytes.Repeat([]byte(" "), 1024)...)
+	if err := os.WriteFile(path, old, 0600); err != nil {
+		t.Fatal(err)
+	}
+	command := "outflow verify"
+	started := time.Date(2026, 12, 14, 10, 11, 12, 0, time.UTC)
+	stubSeam(t, &getpidFn, func() int { return 4321 })
+	stubSeam(t, &hostnameFn, func() (string, error) { return "new-host", nil })
+	stubSeam(t, &nowFn, func() time.Time { return started })
+	want, err := json.Marshal(Owner{PID: 4321, Command: command, StartedAt: started, Hostname: "new-host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closer, err := Acquire(path, command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, want) {
+		t.Fatalf("lock metadata = %q, want exactly %q", data, want)
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWriteOwnerMetadataFailureReleasesLease(t *testing.T) {
+	injected := errors.New("injected metadata failure")
+	t.Run("write-failure-after-clear", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "lease.lock")
+		old := append([]byte(validOwnerJSON), bytes.Repeat([]byte(" "), 512)...)
+		if err := os.WriteFile(path, old, 0600); err != nil {
+			t.Fatal(err)
+		}
+		failedCommand := "outflow failed"
+		recoverWrite := stubSeam(t, &writeOwnerData, func(lockIO, []byte) error { return injected })
+		closer, err := Acquire(path, failedCommand)
+		recoverWrite()
+		if closer != nil || err == nil {
+			t.Fatalf("Acquire() = %v, %v; want write failure", closer, err)
+		}
+		if !errors.Is(err, injected) {
+			t.Fatalf("Acquire() error = %v, want wrapped injected failure", err)
+		}
+		if errors.Is(err, ErrHeld) {
+			t.Fatalf("Acquire() error = %v, want non-contention error", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(data) != 0 {
+			t.Fatalf("metadata after failed write = %q (%d bytes), want cleared", data, len(data))
+		}
+		reacquired, err := Acquire(path, "outflow hooks")
+		if err != nil {
+			t.Fatalf("reacquire after write failure = %v", err)
+		}
+		metadata, err := readMetadataFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var owner Owner
+		if err := json.Unmarshal(metadata, &owner); err != nil {
+			t.Fatal(err)
+		}
+		if owner.Command != "outflow hooks" || owner.Command == failedCommand {
+			t.Fatalf("owner command = %q, want reacquiring holder, not failed holder", owner.Command)
+		}
+		if err := reacquired.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("clear-failure", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "lease.lock")
+		old := append([]byte(validOwnerJSON), bytes.Repeat([]byte(" "), 512)...)
+		if err := os.WriteFile(path, old, 0600); err != nil {
+			t.Fatal(err)
+		}
+		recoverClear := stubLockClear(t, injected)
+		closer, err := Acquire(path, "outflow failed")
+		recoverClear()
+		if closer != nil || err == nil {
+			t.Fatalf("Acquire() = %v, %v; want clear failure", closer, err)
+		}
+		if !errors.Is(err, injected) {
+			t.Fatalf("Acquire() error = %v, want wrapped injected failure", err)
+		}
+		if errors.Is(err, ErrHeld) {
+			t.Fatalf("Acquire() error = %v, want non-contention error", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(data, old) {
+			t.Fatalf("metadata after failed clear = %q, want old bytes preserved", data)
+		}
+		reacquired, err := Acquire(path, "outflow hooks")
+		if err != nil {
+			t.Fatalf("reacquire after clear failure = %v", err)
+		}
+		metadata, err := readMetadataFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertValidMetadataJSON(t, metadata)
+		var owner Owner
+		if err := json.Unmarshal(metadata, &owner); err != nil {
+			t.Fatal(err)
+		}
+		if owner.Command != "outflow hooks" {
+			t.Fatalf("owner command = %q, want reacquiring holder", owner.Command)
+		}
+		if err := reacquired.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestCloseHoldsLeaseUntilDescriptorRelease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lease.lock")
+	closer, err := Acquire(path, "outflow hooks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seamCalled := false
+	recoverClose := stubLockCloseHook(t, func() {
+		seamCalled = true
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("read metadata at close seam: %v", err)
+			return
+		}
+		if len(data) != 0 {
+			t.Errorf("metadata at close seam = %q, want exactly empty", data)
+		}
+		contending, err := Acquire(path, "outflow contender")
+		if contending != nil {
+			_ = contending.Close()
+			t.Errorf("contending acquire at close seam returned closer %v", contending)
+		}
+		if !errors.Is(err, ErrHeld) {
+			t.Errorf("contending acquire at close seam error = %v, want ErrHeld", err)
+		}
+	})
+	err = closer.Close()
+	recoverClose()
+	if err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if !seamCalled {
+		t.Fatal("close seam was not invoked before descriptor release")
+	}
+	reacquired, err := Acquire(path, "outflow hooks")
+	if err != nil {
+		t.Fatalf("reacquire after close = %v", err)
+	}
+	if err := reacquired.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCloseReportsMetadataClearFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lease.lock")
+	closer, err := Acquire(path, "outflow hooks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	injected := errors.New("injected clear failure")
+	closeCalls := 0
+	recoverClear := stubLockClear(t, injected)
+	recoverClose := stubLockClose(t, nil, &closeCalls)
+	err = closer.Close()
+	recoverClose()
+	recoverClear()
+	if !errors.Is(err, injected) {
+		t.Fatalf("Close() error = %v, want clearing error", err)
+	}
+	if closeCalls != 1 {
+		t.Fatalf("close calls = %d, want 1", closeCalls)
+	}
+	reacquired, err := Acquire(path, "outflow hooks")
+	if err != nil {
+		t.Fatalf("reacquire after failed-clear close = %v", err)
+	}
+	if err := reacquired.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCloseReportsReleaseFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lease.lock")
+	closer, err := Acquire(path, "outflow hooks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	injected := errors.New("injected close failure")
+	closeCalls := 0
+	recoverClose := stubLockClose(t, injected, &closeCalls)
+	err = closer.Close()
+	recoverClose()
+	if !errors.Is(err, injected) {
+		t.Fatalf("Close() error = %v, want close error", err)
+	}
+	if closeCalls != 1 {
+		t.Fatalf("close calls = %d, want 1", closeCalls)
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatalf("cleanup Close() = %v", err)
+	}
+}
+
+func TestCloseJoinsClearAndCloseErrors(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lease.lock")
+	closer, err := Acquire(path, "outflow hooks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clearErr := errors.New("injected clear failure")
+	closeErr := errors.New("injected close failure")
+	closeCalls := 0
+	recoverClear := stubLockClear(t, clearErr)
+	recoverClose := stubLockClose(t, closeErr, &closeCalls)
+	err = closer.Close()
+	recoverClose()
+	recoverClear()
+	if !errors.Is(err, clearErr) || !errors.Is(err, closeErr) {
+		t.Fatalf("Close() error = %v, want joined clear and close errors", err)
+	}
+	if closeCalls != 1 {
+		t.Fatalf("close calls = %d, want 1", closeCalls)
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatalf("cleanup Close() = %v", err)
+	}
 }
 
 func TestAcquireRejectsInvalidCommandLabel(t *testing.T) {
@@ -508,9 +823,6 @@ func TestAcquireAcceptsValidCommandLabels(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := closer.Close(); err != nil {
-				t.Fatal(err)
-			}
 			metadata, err := readMetadataFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -521,6 +833,9 @@ func TestAcquireAcceptsValidCommandLabels(t *testing.T) {
 			}
 			if owner.Command != command {
 				t.Fatalf("metadata command = %q, want %q", owner.Command, command)
+			}
+			if err := closer.Close(); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
@@ -582,14 +897,14 @@ func TestAcquireMetadataFailureReleasesLock(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reacquire after metadata failure = %v", err)
 			}
-			if err := reacquired.Close(); err != nil {
-				t.Fatal(err)
-			}
 			metadata, err := readMetadataFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			assertValidMetadataJSON(t, metadata)
+			if err := reacquired.Close(); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }
@@ -809,14 +1124,14 @@ func TestAcquireReacquiresAfterCrashInvalidMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reacquire after crash = %v", err)
 	}
-	if err := closer.Close(); err != nil {
-		t.Fatal(err)
-	}
 	metadata, err := readMetadataFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertValidMetadataJSON(t, metadata)
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestLockxHelper(t *testing.T) {

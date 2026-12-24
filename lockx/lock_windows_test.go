@@ -127,15 +127,22 @@ func TestAcquireWindowsLocksMetadataGuardByte(t *testing.T) {
 	if low != 1 || high != 0 || offset != metadataLimit {
 		t.Fatalf("LockFileEx range = offset %d len %d:%d, want offset %d len 1", offset, high, low, metadataLimit)
 	}
-	if err := closer.Close(); err != nil {
-		t.Fatal(err)
-	}
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Size() < 1 || info.Size() > metadataLimit {
-		t.Fatalf("lock file size = %d, want 1..%d", info.Size(), metadataLimit)
+		t.Fatalf("lock file size while held = %d, want 1..%d", info.Size(), metadataLimit)
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != 0 {
+		t.Fatalf("lock file size after close = %d, want 0", info.Size())
 	}
 }
 
@@ -325,6 +332,40 @@ func TestAcquireWindowsMetadataTruncateFailureReleasesLock(t *testing.T) {
 	}
 }
 
+func stubLockClear(t *testing.T, fail error) func() {
+	t.Helper()
+	return stubSeam(t, &truncateLockFile, func(windows.Handle, int64) error { return fail })
+}
+
+func stubLockCloseHook(t *testing.T, hook func()) func() {
+	t.Helper()
+	original := closeHandle
+	inHook := false
+	return stubSeam(t, &closeHandle, func(handle windows.Handle) error {
+		if inHook {
+			return original(handle)
+		}
+		inHook = true
+		defer func() { inHook = false }()
+		hook()
+		return original(handle)
+	})
+}
+
+func stubLockClose(t *testing.T, fail error, calls *int) func() {
+	t.Helper()
+	original := closeHandle
+	return stubSeam(t, &closeHandle, func(handle windows.Handle) error {
+		if calls != nil {
+			*calls = *calls + 1
+		}
+		if fail != nil {
+			return fail
+		}
+		return original(handle)
+	})
+}
+
 func rawHoldTestFile(path string, metadata []byte) (io.Closer, error) {
 	name, err := utf16Path(path)
 	if err != nil {
@@ -343,13 +384,15 @@ func rawHoldTestFile(path string, metadata []byte) (io.Closer, error) {
 		return nil, err
 	}
 	lock := &windowsLock{handle: handle}
-	if err := writeAllAt(lock, metadata); err != nil {
-		_ = closeHandle(handle)
-		return nil, err
-	}
-	if err := lock.truncate(int64(len(metadata))); err != nil {
-		_ = closeHandle(handle)
-		return nil, err
+	if len(metadata) > 0 {
+		if err := writeAllAt(lock, metadata); err != nil {
+			_ = closeHandle(handle)
+			return nil, err
+		}
+		if err := lock.truncate(int64(len(metadata))); err != nil {
+			_ = closeHandle(handle)
+			return nil, err
+		}
 	}
 	overlapped := windows.Overlapped{Offset: metadataLimit}
 	if err := lockFileEx(handle, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlapped); err != nil {

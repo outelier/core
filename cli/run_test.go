@@ -37,6 +37,102 @@ func TestRunHelp(t *testing.T) {
 	}
 }
 
+type usageApp struct {
+	*fakeApp
+	usage string
+}
+
+func (a *usageApp) Usage() string { return a.usage }
+
+func TestRunDispatchesEmptyArgsToProductApp(t *testing.T) {
+	app := &fakeApp{}
+	code, out, errOut := execute(t, app)
+	requireExit(t, code, ExitOK)
+	if len(app.runInv.Args) != 0 {
+		t.Fatalf("args=%#v", app.runInv.Args)
+	}
+	if app.runInv.CWD == "" || !filepath.IsAbs(app.runInv.CWD) {
+		t.Fatalf("cwd=%q", app.runInv.CWD)
+	}
+	if out != "" || errOut != "" {
+		t.Fatalf("out=%q err=%q", out, errOut)
+	}
+}
+
+func TestRunProductCanRejectEmptyInvocation(t *testing.T) {
+	app := &fakeApp{runErr: &UsageError{Err: errors.New("bare command unsupported")}}
+	code, _, errOut := execute(t, app)
+	requireExit(t, code, ExitUsage)
+	if !strings.Contains(errOut, "bare command unsupported") {
+		t.Fatalf("err=%q", errOut)
+	}
+}
+
+func TestRunHelpUsesProductUsage(t *testing.T) {
+	const usage = "Usage: outrelease [global flags] [command] [args]"
+	app := &usageApp{fakeApp: &fakeApp{}, usage: usage}
+	var out, errOut testBuffer
+	code := runWithOpen(context.Background(), []string{"--help"}, Streams{Out: &out, Err: &errOut}, app, defaultOpenExclusive)
+	requireExit(t, code, ExitOK)
+	if lines := strings.Split(out.String(), "\n"); lines[0] != usage {
+		t.Fatalf("out=%q", out.String())
+	}
+	if errOut.String() != "" {
+		t.Fatalf("err=%q", errOut.String())
+	}
+	code, outStr, errOutStr := execute(t, &fakeApp{}, "--help")
+	requireExit(t, code, ExitOK)
+	if !strings.Contains(outStr, "Usage: outflow [global flags] <command> [args]") || errOutStr != "" {
+		t.Fatalf("out=%q err=%q", outStr, errOutStr)
+	}
+}
+
+func TestRunGlobalsOnlyBareDispatch(t *testing.T) {
+	dir := t.TempDir()
+	app := &fakeApp{}
+	code, out, errOut := execute(t, app, "--json", "--cwd", dir)
+	requireExit(t, code, ExitOK)
+	if len(app.runInv.Args) != 0 || !app.runInv.JSON || app.runInv.CWD != dir {
+		t.Fatalf("inv=%+v", app.runInv)
+	}
+	if out != "null\n" || errOut != "" {
+		t.Fatalf("out=%q err=%q", out, errOut)
+	}
+}
+
+func TestRunHelpVersionPrecedenceAndCWD(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	code, out, errOut := execute(t, &fakeApp{}, "--help", "--cwd", missing)
+	requireExit(t, code, ExitOK)
+	if !strings.Contains(out, "Usage:") || errOut != "" {
+		t.Fatalf("out=%q err=%q", out, errOut)
+	}
+	code, out, errOut = execute(t, &fakeApp{version: "v1.2.3"}, "--version", "--help")
+	requireExit(t, code, ExitOK)
+	if out != "v1.2.3\n" || errOut != "" {
+		t.Fatalf("out=%q err=%q", out, errOut)
+	}
+	code, out, errOut = execute(t, &fakeApp{}, "--json", "--help")
+	requireExit(t, code, ExitOK)
+	if !strings.Contains(out, "Usage:") || strings.Contains(out, `"schema_version"`) || errOut != "" {
+		t.Fatalf("out=%q err=%q", out, errOut)
+	}
+	code, out, errOut = execute(t, &fakeApp{version: "v1.2.3"}, "--json", "--version")
+	requireExit(t, code, ExitOK)
+	if out != "v1.2.3\n" || errOut != "" {
+		t.Fatalf("out=%q err=%q", out, errOut)
+	}
+	code, out, errOut = execute(t, &fakeApp{version: "v1.2.3"}, "--json", "--version", "--help")
+	requireExit(t, code, ExitOK)
+	if out != "v1.2.3\n" || errOut != "" {
+		t.Fatalf("out=%q err=%q", out, errOut)
+	}
+	code, _, _ = execute(t, &fakeApp{}, "--help", "--cwd")
+	requireExit(t, code, ExitUsage)
+	code, _, _ = execute(t, &fakeApp{}, "--cwd", missing)
+	requireExit(t, code, ExitUsage)
+}
+
 func TestRunRejectsUnknownFlagForBuiltin(t *testing.T) {
 	code, out, _ := execute(t, &fakeApp{}, "init", "--bogus")
 	requireExit(t, code, ExitUsage)
@@ -286,23 +382,41 @@ func TestRunDoctorJSON(t *testing.T) {
 
 func TestRunDoctorFailure(t *testing.T) {
 	app := &fakeApp{doctor: Report{Checks: []Check{{Name: "git", Status: "fail"}}}}
-	code, out, _ := execute(t, app, "--json", "doctor")
+	code, out, errOut := execute(t, app, "--json", "doctor")
 	requireExit(t, code, ExitError)
-	if out != "" {
-		t.Fatalf("out=%q", out)
+	if out != jsonOperationalEnvelope || errOut == "" {
+		t.Fatalf("out=%q err=%q", out, errOut)
+	}
+	code, out, errOut = execute(t, app, "doctor")
+	requireExit(t, code, ExitError)
+	if out != "" || !strings.Contains(errOut, "git: fail") {
+		t.Fatalf("out=%q err=%q", out, errOut)
 	}
 }
 
-func TestRunJSONErrorKeepsStdoutEmpty(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: [\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut := execute(t, &fakeApp{validateErr: errors.New("malformed configuration")}, "--json", "--cwd", dir, "config", "validate")
-	requireExit(t, code, ExitUsage)
-	if out != "" || errOut == "" {
-		t.Fatalf("out=%q err=%q", out, errOut)
-	}
+func TestRunJSONErrorEmitsUsageEnvelope(t *testing.T) {
+	t.Run("validation failure", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errOut := execute(t, &fakeApp{validateErr: errors.New("malformed configuration")}, "--json", "--cwd", dir, "config", "validate")
+		requireExit(t, code, ExitUsage)
+		if out != jsonUsageEnvelope || errOut == "" {
+			t.Fatalf("out=%q err=%q", out, errOut)
+		}
+	})
+	t.Run("resolution failure", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: [\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errOut := execute(t, &fakeApp{}, "--json", "--cwd", dir, "config", "validate")
+		requireExit(t, code, ExitUsage)
+		if out != jsonUsageEnvelope || errOut == "" {
+			t.Fatalf("out=%q err=%q", out, errOut)
+		}
+	})
 }
 
 func TestRunMapsExitCodes(t *testing.T) {
@@ -339,10 +453,10 @@ func TestRunMapsExitCodes(t *testing.T) {
 			}
 		})
 	}
-	t.Run("json held keeps stdout empty", func(t *testing.T) {
+	t.Run("json held emits lock envelope", func(t *testing.T) {
 		code, out, errOut := execute(t, &fakeApp{runErr: &RecoveryError{Err: fmt.Errorf("lease busy: %w", held)}}, "--json", "run")
 		requireExit(t, code, ExitLock)
-		if out != "" {
+		if out != jsonLockEnvelope {
 			t.Fatalf("out=%q", out)
 		}
 		if !strings.Contains(errOut, "pid=4242") || strings.Contains(errOut, `"schema_version"`) || strings.Contains(errOut, `"lock_held"`) {
@@ -466,7 +580,7 @@ func TestRunRejectsInvalidAndMultipleJSON(t *testing.T) {
 		app := &fakeApp{runWrite: func(inv Invocation) { _, _ = inv.Streams.Out.Write([]byte(payload)) }}
 		code, out, errOut := execute(t, app, "--json", "run")
 		requireExit(t, code, ExitError)
-		if out != "" || errOut == "" {
+		if out != jsonOperationalEnvelope || errOut == "" {
 			t.Fatalf("payload=%q out=%q err=%q", payload, out, errOut)
 		}
 	}
@@ -609,8 +723,12 @@ func TestRunInitInjectedWriteAndCloseErrors(t *testing.T) {
 }
 
 func TestRunAdditionalOutputAndOpenBranches(t *testing.T) {
-	if code := executeCode(t, &fakeApp{}); code != ExitUsage {
+	emptyApp := &fakeApp{}
+	if code := executeCode(t, emptyApp); code != ExitOK {
 		t.Fatalf("empty args exit=%d", code)
+	}
+	if len(emptyApp.runInv.Args) != 0 {
+		t.Fatalf("empty args=%#v", emptyApp.runInv.Args)
 	}
 	for _, extra := range [][]string{nil, {"--dry-run"}} {
 		dir := t.TempDir()
@@ -656,5 +774,653 @@ func TestRunConfigProductArgs(t *testing.T) {
 	requireExit(t, executeCode(t, app, "config", "show", "--raw"), ExitOK)
 	if strings.Join(app.runInv.Args, " ") != "config show --raw" {
 		t.Fatalf("args=%#v", app.runInv.Args)
+	}
+}
+
+const (
+	jsonOperationalEnvelope = "{\"schema_version\":1,\"error\":{\"kind\":\"operational\",\"message\":\"command failed\"}}\n"
+	jsonUsageEnvelope       = "{\"schema_version\":1,\"error\":{\"kind\":\"usage\",\"message\":\"invalid command usage\"}}\n"
+	jsonRecoveryEnvelope    = "{\"schema_version\":1,\"error\":{\"kind\":\"recovery_required\",\"message\":\"recovery required\"}}\n"
+	jsonLockEnvelope        = "{\"schema_version\":1,\"error\":{\"kind\":\"lock_held\",\"message\":\"lock held\"}}\n"
+)
+
+type streamPolicyApp struct {
+	*fakeApp
+	streamOnly bool
+	calls      int
+}
+
+func (a *streamPolicyApp) JSONStreamOnly(Invocation) bool {
+	a.calls++
+	return a.streamOnly
+}
+
+type errorPolicyApp struct {
+	*fakeApp
+	kind    string
+	message string
+	ok      bool
+	codes   []int
+}
+
+func (a *errorPolicyApp) JSONError(code int) (string, string, bool) {
+	a.codes = append(a.codes, code)
+	return a.kind, a.message, a.ok
+}
+
+func executeApp(t *testing.T, app App, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errOut testBuffer
+	code := runWithOpen(context.Background(), args, Streams{Out: &out, Err: &errOut}, app, defaultOpenExclusive)
+	return code, out.String(), errOut.String()
+}
+
+func TestRunJSONErrorEnvelopes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+		err  error
+		out  string
+	}{
+		{name: "operational", code: ExitError, err: errors.New("failure"), out: jsonOperationalEnvelope},
+		{name: "usage", code: ExitUsage, err: &UsageError{Err: errors.New("usage")}, out: jsonUsageEnvelope},
+		{name: "recovery", code: ExitRecovery, err: &RecoveryError{Err: errors.New("recover")}, out: jsonRecoveryEnvelope},
+		{name: "lock", code: ExitLock, err: lockx.ErrHeld, out: jsonLockEnvelope},
+		{name: "product 10", code: 10, err: &ExitCodeError{Code: 10, Err: errors.New("manual")}, out: jsonOperationalEnvelope},
+		{name: "product 20", code: 20, err: &ExitCodeError{Code: 20, Err: errors.New("unknown")}, out: jsonOperationalEnvelope},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := execute(t, &fakeApp{runErr: tc.err}, "--json", "run")
+			requireExit(t, code, tc.code)
+			if out != tc.out || errOut == "" {
+				t.Fatalf("out=%q want %q err=%q", out, tc.out, errOut)
+			}
+			if strings.Contains(out, `"recovery_required"`) && tc.code != ExitRecovery {
+				t.Fatalf("product code used reserved recovery envelope: %q", out)
+			}
+		})
+	}
+}
+
+func TestRunJSONParseAndCWDErrorsEmitEnvelope(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "malformed global flag", args: []string{"--json", "--config="}},
+		{name: "missing value", args: []string{"--json", "--cwd"}},
+		{name: "invalid cwd", args: []string{"--json", "--cwd", filepath.Join(t.TempDir(), "missing"), "run"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := execute(t, &fakeApp{}, tc.args...)
+			requireExit(t, code, ExitUsage)
+			if out != jsonUsageEnvelope || errOut == "" {
+				t.Fatalf("out=%q err=%q", out, errOut)
+			}
+		})
+	}
+}
+
+func TestRunJSONPreservesProducedResultOnFailure(t *testing.T) {
+	app := &fakeApp{
+		runWrite: func(inv Invocation) { _, _ = inv.Streams.Out.Write([]byte(`{"partial":true}`)) },
+		runErr:   &ExitCodeError{Code: 10, Err: errors.New("manual action")},
+	}
+	code, out, errOut := execute(t, app, "--json", "run")
+	requireExit(t, code, 10)
+	if out != "{\"partial\":true}\n" || !strings.Contains(errOut, "manual action") || strings.Contains(out, "schema_version") {
+		t.Fatalf("out=%q err=%q", out, errOut)
+	}
+}
+
+func TestRunJSONFramesBufferedSuccessResult(t *testing.T) {
+	for _, payload := range []string{`{"ok":true}`, "{\"ok\":true}\n"} {
+		app := &fakeApp{runWrite: func(inv Invocation) { _, _ = inv.Streams.Out.Write([]byte(payload)) }}
+		code, out, errOut := execute(t, app, "--json", "run")
+		requireExit(t, code, ExitOK)
+		if out != "{\"ok\":true}\n" || errOut != "" {
+			t.Fatalf("payload=%q out=%q err=%q", payload, out, errOut)
+		}
+	}
+}
+
+func TestRunJSONFramesBufferedFailureResult(t *testing.T) {
+	for _, payload := range []string{`{"ok":false}`, "{\"ok\":false}\n"} {
+		app := &fakeApp{
+			runWrite: func(inv Invocation) { _, _ = inv.Streams.Out.Write([]byte(payload)) },
+			runErr:   &ExitCodeError{Code: 10, Err: errors.New("manual action")},
+		}
+		code, out, errOut := execute(t, app, "--json", "run")
+		requireExit(t, code, 10)
+		if out != "{\"ok\":false}\n" || !strings.Contains(errOut, "manual action") || strings.Contains(out, "schema_version") {
+			t.Fatalf("payload=%q out=%q err=%q", payload, out, errOut)
+		}
+	}
+}
+
+func TestRunJSONStreamPolicySuppressesEnvelopeAndNull(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		streamOnly bool
+		runWrite   func(Invocation)
+		runErr     error
+		wantCode   int
+		wantOut    string
+		wantErr    string
+	}{
+		{name: "success empty", streamOnly: true, wantCode: ExitOK},
+		{
+			name:       "failure",
+			streamOnly: true,
+			runErr:     &ExitCodeError{Code: 10, Err: errors.New("manual action")},
+			wantCode:   10,
+			wantErr:    "manual action",
+		},
+		{
+			name:       "buffered success",
+			streamOnly: true,
+			runWrite:   func(inv Invocation) { _, _ = inv.Streams.Out.Write([]byte(`{"ok":true}`)) },
+			wantCode:   ExitOK,
+		},
+		{
+			name:       "buffered failure",
+			streamOnly: true,
+			runWrite:   func(inv Invocation) { _, _ = inv.Streams.Out.Write([]byte(`{"ok":true}`)) },
+			runErr:     &ExitCodeError{Code: 10, Err: errors.New("manual action")},
+			wantCode:   10,
+			wantErr:    "manual action",
+		},
+		{name: "false success", streamOnly: false, wantCode: ExitOK, wantOut: "null\n"},
+		{
+			name:       "false failure",
+			streamOnly: false,
+			runErr:     errors.New("boom"),
+			wantCode:   ExitError,
+			wantOut:    jsonOperationalEnvelope,
+			wantErr:    "boom",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &streamPolicyApp{
+				fakeApp:    &fakeApp{runWrite: tc.runWrite, runErr: tc.runErr},
+				streamOnly: tc.streamOnly,
+			}
+			code, out, errOut := executeApp(t, app, "--json", "run")
+			requireExit(t, code, tc.wantCode)
+			if app.calls != 1 {
+				t.Fatalf("policy calls=%d", app.calls)
+			}
+			if out != tc.wantOut {
+				t.Fatalf("out=%q want %q", out, tc.wantOut)
+			}
+			if tc.wantErr == "" && errOut != "" {
+				t.Fatalf("err=%q", errOut)
+			}
+			if tc.wantErr != "" && !strings.Contains(errOut, tc.wantErr) {
+				t.Fatalf("err=%q missing %q", errOut, tc.wantErr)
+			}
+			if tc.wantOut != "" && strings.Contains(errOut, "schema_version") {
+				t.Fatalf("envelope leaked to stderr: %q", errOut)
+			}
+		})
+	}
+}
+
+func TestRunJSONMalformedBufferedOutputKeepsMappedExitCode(t *testing.T) {
+	app := &fakeApp{
+		runWrite: func(inv Invocation) { _, _ = inv.Streams.Out.Write([]byte("not json")) },
+		runErr:   &ExitCodeError{Code: 10, Err: errors.New("manual action")},
+	}
+	code, out, errOut := execute(t, app, "--json", "run")
+	requireExit(t, code, 10)
+	if out != jsonOperationalEnvelope || !strings.Contains(errOut, "manual action") {
+		t.Fatalf("out=%q err=%q", out, errOut)
+	}
+}
+
+func TestRunJSONErrorPolicyOverridesProductCode(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		code    int
+		kind    string
+		message string
+		ok      bool
+		wantOut string
+	}{
+		{
+			name:    "code 10 custom",
+			code:    10,
+			kind:    "manual_action",
+			message: "manual action required",
+			ok:      true,
+			wantOut: "{\"schema_version\":1,\"error\":{\"kind\":\"manual_action\",\"message\":\"manual action required\"}}\n",
+		},
+		{
+			name:    "code 20 custom",
+			code:    20,
+			kind:    "conflict",
+			message: "reconcile required",
+			ok:      true,
+			wantOut: "{\"schema_version\":1,\"error\":{\"kind\":\"conflict\",\"message\":\"reconcile required\"}}\n",
+		},
+		{
+			name:    "policy declines",
+			code:    10,
+			kind:    "ignored",
+			message: "ignored message",
+			ok:      false,
+			wantOut: jsonOperationalEnvelope,
+		},
+		{
+			name:    "reserved recovery kind rejected",
+			code:    10,
+			kind:    "recovery_required",
+			message: "custom recovery",
+			ok:      true,
+			wantOut: jsonOperationalEnvelope,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &errorPolicyApp{
+				fakeApp: &fakeApp{runErr: &ExitCodeError{Code: tc.code, Err: errors.New("product failure")}},
+				kind:    tc.kind,
+				message: tc.message,
+				ok:      tc.ok,
+			}
+			code, out, errOut := executeApp(t, app, "--json", "run")
+			requireExit(t, code, tc.code)
+			if out != tc.wantOut || errOut == "" {
+				t.Fatalf("out=%q want %q err=%q", out, tc.wantOut, errOut)
+			}
+			if len(app.codes) != 1 || app.codes[0] != tc.code {
+				t.Fatalf("policy codes=%v", app.codes)
+			}
+		})
+	}
+	t.Run("without policy product codes use operational envelope", func(t *testing.T) {
+		for _, code := range []int{10, 20} {
+			app := &fakeApp{runErr: &ExitCodeError{Code: code, Err: errors.New("product failure")}}
+			got, out, errOut := execute(t, app, "--json", "run")
+			requireExit(t, got, code)
+			if out != jsonOperationalEnvelope || errOut == "" {
+				t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
+			}
+		}
+	})
+	t.Run("shared codes ignore product overrides", func(t *testing.T) {
+		for _, tc := range []struct {
+			code int
+			err  error
+			out  string
+		}{
+			{code: ExitError, err: errors.New("failure"), out: jsonOperationalEnvelope},
+			{code: ExitUsage, err: &UsageError{Err: errors.New("usage")}, out: jsonUsageEnvelope},
+			{code: ExitRecovery, err: &RecoveryError{Err: errors.New("recover")}, out: jsonRecoveryEnvelope},
+			{code: ExitLock, err: lockx.ErrHeld, out: jsonLockEnvelope},
+		} {
+			app := &errorPolicyApp{
+				fakeApp: &fakeApp{runErr: tc.err},
+				kind:    "custom",
+				message: "custom message",
+				ok:      true,
+			}
+			code, out, errOut := executeApp(t, app, "--json", "run")
+			requireExit(t, code, tc.code)
+			if out != tc.out || errOut == "" {
+				t.Fatalf("code=%d out=%q want %q err=%q", tc.code, out, tc.out, errOut)
+			}
+			if len(app.codes) != 0 {
+				t.Fatalf("policy consulted for shared code %d: %v", tc.code, app.codes)
+			}
+		}
+	})
+}
+
+func TestRunJSONStreamPolicyScope(t *testing.T) {
+	t.Run("init", func(t *testing.T) {
+		dir := t.TempDir()
+		app := &streamPolicyApp{fakeApp: &fakeApp{starter: []byte("version: 1\n")}, streamOnly: true}
+		code, out, errOut := executeApp(t, app, "--json", "--cwd", dir, "init")
+		requireExit(t, code, ExitOK)
+		if errOut != "" || app.calls != 0 {
+			t.Fatalf("err=%q calls=%d", errOut, app.calls)
+		}
+		var got initResult
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("decode %q: %v", out, err)
+		}
+		if got.SchemaVersion != 1 || got.Path != filepath.Join(dir, "outflow.yaml") {
+			t.Fatalf("init result=%+v", got)
+		}
+	})
+	t.Run("config validate", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		app := &streamPolicyApp{fakeApp: &fakeApp{}, streamOnly: true}
+		code, out, errOut := executeApp(t, app, "--json", "--cwd", dir, "config", "validate")
+		requireExit(t, code, ExitOK)
+		if errOut != "" || app.calls != 0 {
+			t.Fatalf("err=%q calls=%d", errOut, app.calls)
+		}
+		var got validateResult
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("decode %q: %v", out, err)
+		}
+		if got.SchemaVersion != 1 || got.Path != filepath.Join(dir, "outflow.yaml") || !got.Valid {
+			t.Fatalf("validate result=%+v", got)
+		}
+	})
+	t.Run("doctor", func(t *testing.T) {
+		app := &streamPolicyApp{
+			fakeApp:    &fakeApp{doctor: Report{Checks: []Check{{Name: "git", Status: "pass"}}}},
+			streamOnly: true,
+		}
+		code, out, errOut := executeApp(t, app, "--json", "doctor")
+		requireExit(t, code, ExitOK)
+		if errOut != "" || app.calls != 0 {
+			t.Fatalf("err=%q calls=%d", errOut, app.calls)
+		}
+		var got Report
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("decode %q: %v", out, err)
+		}
+		if got.SchemaVersion != 1 || len(got.Checks) != 1 || got.Checks[0].Name != "git" {
+			t.Fatalf("doctor result=%+v", got)
+		}
+	})
+	t.Run("help and version", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			args []string
+			want string
+		}{
+			{name: "help", args: []string{"--json", "--help"}, want: "Usage:"},
+			{name: "version", args: []string{"--json", "--version"}, want: "v9.9.9\n"},
+		} {
+			app := &streamPolicyApp{fakeApp: &fakeApp{version: "v9.9.9"}, streamOnly: true}
+			code, out, errOut := executeApp(t, app, tc.args...)
+			requireExit(t, code, ExitOK)
+			if errOut != "" || app.calls != 0 || !strings.Contains(out, tc.want) || strings.Contains(out, `"schema_version"`) {
+				t.Fatalf("%s out=%q err=%q calls=%d", tc.name, out, errOut, app.calls)
+			}
+		}
+	})
+	t.Run("pre-dispatch failures", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing")
+		for _, args := range [][]string{
+			{"--json", "--cwd"},
+			{"--json", "--cwd", missing, "run"},
+		} {
+			app := &streamPolicyApp{fakeApp: &fakeApp{}, streamOnly: true}
+			code, out, errOut := executeApp(t, app, args...)
+			requireExit(t, code, ExitUsage)
+			if out != jsonUsageEnvelope || errOut == "" || app.calls != 0 {
+				t.Fatalf("args=%v out=%q err=%q calls=%d", args, out, errOut, app.calls)
+			}
+		}
+	})
+	t.Run("built-in failures", func(t *testing.T) {
+		t.Run("init", func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("existing\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			app := &streamPolicyApp{fakeApp: &fakeApp{starter: []byte("version: 1\n")}, streamOnly: true}
+			code, out, errOut := executeApp(t, app, "--json", "--cwd", dir, "init")
+			requireExit(t, code, ExitError)
+			if out != jsonOperationalEnvelope || errOut == "" || app.calls != 0 {
+				t.Fatalf("out=%q err=%q calls=%d", out, errOut, app.calls)
+			}
+		})
+		t.Run("config validate", func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			app := &streamPolicyApp{fakeApp: &fakeApp{validateErr: errors.New("invalid configuration")}, streamOnly: true}
+			code, out, errOut := executeApp(t, app, "--json", "--cwd", dir, "config", "validate")
+			requireExit(t, code, ExitUsage)
+			if out != jsonUsageEnvelope || errOut == "" || app.calls != 0 {
+				t.Fatalf("out=%q err=%q calls=%d", out, errOut, app.calls)
+			}
+		})
+		t.Run("doctor", func(t *testing.T) {
+			app := &streamPolicyApp{
+				fakeApp:    &fakeApp{doctor: Report{Checks: []Check{{Name: "git", Status: "fail"}}}},
+				streamOnly: true,
+			}
+			code, out, errOut := executeApp(t, app, "--json", "doctor")
+			requireExit(t, code, ExitError)
+			if out != jsonOperationalEnvelope || errOut == "" || app.calls != 0 {
+				t.Fatalf("out=%q err=%q calls=%d", out, errOut, app.calls)
+			}
+		})
+	})
+}
+
+func TestRunJSONPreDispatchModeUsesSharedScan(t *testing.T) {
+	for _, tc := range sharedScanCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := jsonRequested(tc.args); got != tc.wantJSON {
+				t.Fatalf("jsonRequested(%#v)=%t, want %t", tc.args, got, tc.wantJSON)
+			}
+			if !tc.wantErr {
+				return
+			}
+			code, out, errOut := execute(t, &fakeApp{}, tc.args...)
+			requireExit(t, code, ExitUsage)
+			if tc.wantJSON {
+				if out != jsonUsageEnvelope || errOut == "" {
+					t.Fatalf("args=%#v out=%q err=%q", tc.args, out, errOut)
+				}
+			} else if out != "" || errOut == "" {
+				t.Fatalf("args=%#v out=%q err=%q", tc.args, out, errOut)
+			}
+		})
+	}
+
+	byName := make(map[string]sharedScanCase, len(sharedScanCases))
+	for _, tc := range sharedScanCases {
+		byName[tc.name] = tc
+	}
+	oldGetwd := currentWorkingDirectory
+	currentWorkingDirectory = func() (string, error) { return "", errors.New("getwd failed") }
+	defer func() { currentWorkingDirectory = oldGetwd }()
+
+	for _, name := range []string{
+		"json before command",
+		"json with suffix is not global",
+		"terminator stops global parsing",
+	} {
+		t.Run("invalid cwd "+name, func(t *testing.T) {
+			tc := byName[name]
+			code, out, errOut := execute(t, &fakeApp{}, tc.args...)
+			requireExit(t, code, ExitUsage)
+			if tc.wantJSON {
+				if out != jsonUsageEnvelope || !strings.Contains(errOut, "invalid working directory") {
+					t.Fatalf("args=%#v out=%q err=%q", tc.args, out, errOut)
+				}
+			} else if out != "" || !strings.Contains(errOut, "invalid working directory") {
+				t.Fatalf("args=%#v out=%q err=%q", tc.args, out, errOut)
+			}
+		})
+	}
+}
+
+func TestRunJSONConfigurationErrorRedaction(t *testing.T) {
+	for _, form := range []struct {
+		name    string
+		makeErr func() error
+	}{
+		{
+			name: "direct",
+			makeErr: func() error {
+				return &config.Error{Path: "secret-path", Err: errors.New("token s3cr3t-value")}
+			},
+		},
+		{
+			name: "wrapped",
+			makeErr: func() error {
+				return fmt.Errorf("context: %w", &config.Error{Path: "secret-path", Err: errors.New("token s3cr3t-value")})
+			},
+		},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			requireRedacted := func(t *testing.T, errOut string) {
+				t.Helper()
+				if errOut != "configuration error\n" || strings.Contains(errOut, "secret-path") || strings.Contains(errOut, "s3cr3t-value") {
+					t.Fatalf("err=%q", errOut)
+				}
+			}
+			t.Run("built-in validation json", func(t *testing.T) {
+				dir := t.TempDir()
+				if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				app := &fakeApp{validateErr: form.makeErr()}
+				code, out, errOut := execute(t, app, "--json", "--cwd", dir, "config", "validate")
+				requireExit(t, code, ExitUsage)
+				if out != jsonUsageEnvelope {
+					t.Fatalf("out=%q", out)
+				}
+				requireRedacted(t, errOut)
+			})
+			t.Run("built-in validation human", func(t *testing.T) {
+				dir := t.TempDir()
+				if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				app := &fakeApp{validateErr: form.makeErr()}
+				code, out, errOut := execute(t, app, "--cwd", dir, "config", "validate")
+				requireExit(t, code, ExitUsage)
+				if out != "" {
+					t.Fatalf("out=%q", out)
+				}
+				requireRedacted(t, errOut)
+			})
+			t.Run("built-in doctor", func(t *testing.T) {
+				app := &fakeApp{doctorErr: form.makeErr()}
+				code, out, errOut := execute(t, app, "--json", "doctor")
+				requireExit(t, code, ExitError)
+				if out != jsonOperationalEnvelope {
+					t.Fatalf("out=%q", out)
+				}
+				requireRedacted(t, errOut)
+			})
+			t.Run("product without result", func(t *testing.T) {
+				app := &fakeApp{runErr: form.makeErr()}
+				code, out, errOut := execute(t, app, "--json", "run")
+				requireExit(t, code, ExitError)
+				if out != jsonOperationalEnvelope {
+					t.Fatalf("out=%q", out)
+				}
+				requireRedacted(t, errOut)
+			})
+			t.Run("product with result", func(t *testing.T) {
+				app := &fakeApp{
+					runWrite: func(inv Invocation) { _, _ = inv.Streams.Out.Write([]byte(`{"ok":true}`)) },
+					runErr:   form.makeErr(),
+				}
+				code, out, errOut := execute(t, app, "--json", "run")
+				requireExit(t, code, ExitError)
+				if out != "{\"ok\":true}\n" {
+					t.Fatalf("out=%q", out)
+				}
+				requireRedacted(t, errOut)
+			})
+			t.Run("product code 10 with result", func(t *testing.T) {
+				app := &fakeApp{
+					runWrite: func(inv Invocation) { _, _ = inv.Streams.Out.Write([]byte(`{"ok":true}`)) },
+					runErr:   &ExitCodeError{Code: 10, Err: form.makeErr()},
+				}
+				code, out, errOut := execute(t, app, "--json", "run")
+				requireExit(t, code, 10)
+				if out != "{\"ok\":true}\n" {
+					t.Fatalf("out=%q", out)
+				}
+				requireRedacted(t, errOut)
+			})
+			t.Run("stream-only failure", func(t *testing.T) {
+				app := &streamPolicyApp{fakeApp: &fakeApp{runErr: form.makeErr()}, streamOnly: true}
+				code, out, errOut := executeApp(t, app, "--json", "run")
+				requireExit(t, code, ExitError)
+				if out != "" {
+					t.Fatalf("out=%q", out)
+				}
+				requireRedacted(t, errOut)
+			})
+		})
+	}
+}
+
+func TestRunConfigValidateRedactsOrdinaryValidatorError(t *testing.T) {
+	const secret = "distinctive-secret-value"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := &fakeApp{validateErr: errors.New("validator saw " + secret)}
+	code, out, errOut := execute(t, app, "--json", "--cwd", dir, "config", "validate")
+	requireExit(t, code, ExitUsage)
+	if out != jsonUsageEnvelope || errOut != "configuration error\n" || strings.Contains(errOut, secret) {
+		t.Fatalf("out=%q err=%q", out, errOut)
+	}
+	code, out, errOut = execute(t, app, "--cwd", dir, "config", "validate")
+	requireExit(t, code, ExitUsage)
+	if out != "" || errOut != "configuration error\n" || strings.Contains(errOut, secret) {
+		t.Fatalf("out=%q err=%q", out, errOut)
+	}
+}
+
+func TestRunConfigurationErrorExitMapping(t *testing.T) {
+	configErr := func() error {
+		return &config.Error{Path: "secret-path", Err: errors.New("token s3cr3t-value")}
+	}
+	t.Run("built-in config validate exits 2 and redacts", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "outflow.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		app := &fakeApp{validateErr: configErr()}
+		code, out, errOut := execute(t, app, "--cwd", dir, "config", "validate")
+		requireExit(t, code, ExitUsage)
+		if out != "" || errOut != "configuration error\n" || strings.Contains(errOut, "s3cr3t-value") || strings.Contains(errOut, "secret-path") {
+			t.Fatalf("out=%q err=%q", out, errOut)
+		}
+	})
+	t.Run("product usage error wrapping config error exits 2", func(t *testing.T) {
+		app := &fakeApp{runErr: &UsageError{Err: fmt.Errorf("context: %w", configErr())}}
+		code, out, errOut := execute(t, app, "run")
+		requireExit(t, code, ExitUsage)
+		if out != "" || errOut != "configuration error\n" || strings.Contains(errOut, "s3cr3t-value") || strings.Contains(errOut, "secret-path") {
+			t.Fatalf("out=%q err=%q", out, errOut)
+		}
+	})
+	t.Run("product bare config error exits 1", func(t *testing.T) {
+		app := &fakeApp{runErr: configErr()}
+		code, out, errOut := execute(t, app, "run")
+		requireExit(t, code, ExitError)
+		if out != "" || errOut != "configuration error\n" || strings.Contains(errOut, "s3cr3t-value") || strings.Contains(errOut, "secret-path") {
+			t.Fatalf("out=%q err=%q", out, errOut)
+		}
+	})
+}
+
+func TestWriteJSONErrorZeroWritesNothing(t *testing.T) {
+	var out testBuffer
+	writeJSONError(&out, &fakeApp{}, 0)
+	if out.String() != "" {
+		t.Fatalf("out=%q", out.String())
+	}
+}
+
+func TestFailResultZeroCodeWritesDiagnosticOnly(t *testing.T) {
+	var out, errOut testBuffer
+	app := &errorPolicyApp{fakeApp: &fakeApp{}, kind: "custom", message: "custom message", ok: true}
+	code := failResult(Streams{Out: &out, Err: &errOut}, app, true, 0, errors.New("diag"))
+	if code != 0 || out.String() != "" || errOut.String() != "diag\n" || len(app.codes) != 0 {
+		t.Fatalf("code=%d out=%q err=%q codes=%v", code, out.String(), errOut.String(), app.codes)
 	}
 }

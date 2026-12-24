@@ -143,5 +143,13 @@ func mapWindowsLockError(err error) error {
 }
 
 func (l *windowsLock) Close() error {
-	return closeHandle(l.handle)
+	clearErr := clearOwnerMetadata(l)
+	closeErr := closeHandle(l.handle)
+	if clearErr != nil && closeErr != nil {
+		return errors.Join(clearErr, closeErr)
+	}
+	if clearErr != nil {
+		return clearErr
+	}
+	return closeErr
 }

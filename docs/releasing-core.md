@@ -1,126 +1,163 @@
 ---
 title: Releasing Core
-description: The conditional procedure for verifying and releasing the upcoming Core v0.1.1 module and reusable workflow refs.
+description: The conditional procedure for verifying and releasing the upcoming Core v0.1.2 module and readying the reusable workflow refs.
 ---
 
 ## Scope
 
 This is a release procedure, not a publishing command. Do not tag, push,
-dispatch, or publish while following this page unless the release has been
-explicitly approved and every gate below is satisfied. The procedure applies to
-the upcoming Core `v0.1.1` release, which follows the already-published
-`v0.1.0` release.
+dispatch, or publish while following this page unless the applicable release has
+been explicitly approved and every gate below is satisfied. The procedure
+applies to the upcoming Core `v0.1.2` release, which follows the already-published
+`v0.1.0` and `v0.1.1` releases.
 
 Current state:
 
-- `v0.1.0` exists as an immutable Go module tag and must not be moved,
+- `v0.1.0` and `v0.1.1` exist as immutable Go module tags and must not be moved,
   recreated, or deleted.
-- `v0` exists as a mutable reusable-workflow major alias. It does not have to
-  move for `v0.1.1`. Advance it only with explicit approval and verified
-  compatibility; otherwise record its existing peeled SHA and leave it
-  unchanged.
-- A `v0.1.1` candidate is not a release until the exact candidate commit has
-  passed the six-platform native CI and all remaining release gates. Do not
-  describe `v0.1.1` as released or treat historical `v0.1.0` evidence as
-  evidence for a later candidate.
-- Until `v0.1.1` is published and independently verified, public documentation
-  may continue to describe Core as source-available. Do not update consumer
-  pins or public availability guidance before release verification.
-- The historical `v0.1.0` release evidence in
-  [Coverage and CI](coverage-and-ci.md) remains historical evidence for
-  `v0.1.0`; do not erase or rewrite it while preparing `v0.1.1`.
+- `v0` is an existing reusable-workflow major alias. Treat it as strictly
+  read-only for this release: do not move, delete, recreate, or force-push it.
+  Record its peeled commit and unpeeled remote object ID before tagging and
+  verify both are unchanged after tagging.
+- `v0.1.2` is a candidate, not a release, until the exact candidate commit has
+  passed the six-platform native CI, the separate `check-commits` workflow, and
+  all remaining release gates, and publication is explicitly authorized. Do not
+  describe `v0.1.2` as released or treat historical `v0.1.0` or `v0.1.1` evidence
+  as evidence for `v0.1.2`.
+- Until `v0.1.2` is published and independently verified, public documentation
+  and consumer pins must not claim `v0.1.2` is available. Public documentation
+  may continue to label `v0.1.2` behavior as unreleased and describe the
+  published `v0.1.1` as available. Do not update consumer pins or public
+  availability guidance before release verification.
+- The historical `v0.1.0` release evidence in [Coverage and CI](coverage-and-ci.md)
+  remains historical evidence for `v0.1.0`; do not erase or rewrite it while
+  preparing `v0.1.2`. Any historical `v0.1.1` evidence stays separate from the
+  `v0.1.2` evidence and is not supplied by this page.
 
-The release candidate is one exact commit SHA. CI, the `v0.1.1` tag, and
-module resolution must identify that candidate. The existing `v0` workflow
-alias must resolve to its recorded SHA unless an approved advancement moves it
-to the candidate. Verify the module checksums independently. A failed check or
-an identity mismatch blocks release.
+The release candidate is one exact commit SHA. CI, the `v0.1.2` tag, and module
+resolution must identify that candidate. The existing `v0` workflow alias must
+keep resolving to its recorded revision. Verify the module checksums
+independently. A failed check or an identity mismatch blocks release.
 
-## Before release
+## Approvals and separation of duties
 
-Confirm that the required `v0.1.1` code and documentation changes are complete,
+Two separate approvals are required:
+
+1. **Candidate-push approval.** Explicit authorization to push the release
+   candidate commits and run candidate CI. Record the approver and time. This
+   does not authorize tagging.
+2. **Publication approval.** Explicit authorization, with approver and time, to
+   create and push the exact `v0.1.2` tag on the recorded candidate. It is
+   granted only after every pre-tag gate passes.
+
+Pre-tag gates and post-tag verification are distinct: evidence that can only
+exist after the tag is pushed is not a pre-tag gate. Do not substitute another
+version or guess a tag. If anything is incomplete or unverified, stop and report
+the blocker instead of tagging.
+
+## Prepare and record the clean candidate
+
+Run these git, Go, and `just` examples from the `core/` checkout root unless a
+section explicitly says to run them in an existing independent consumer module
+outside the Core checkout.
+
+Confirm that the required `v0.1.2` code and documentation changes are complete,
 reviewed, and authorized. Confirm that the canonical remote is the approved
 `github.com/outelier/core` repository. The release owns no version lookup: the
-module version is selected explicitly as `v0.1.1`.
+module version is selected explicitly as `v0.1.2`.
 
-Use Go `1.27.5` in the release and independent-consumer examples:
-
-```yaml
-go-version: "1.27.5"
-```
-
-Do not infer a version from Git, configuration, or a checkout. Do not use a
-moving branch, an unfiltered latest workflow run, or a mutable module reference
-as release evidence.
-
-## Candidate CI gate
-
-After an authorized candidate commit exists, record its exact SHA as
-`CANDIDATE`. Push and workflow dispatch are conditional release actions; this
-page does not perform them. If authorized, dispatch CI with an explicit branch
-or ref and verify that the selected run is a `workflow_dispatch` for that ref.
-
-The run must be selected by both workflow and candidate commit, and its
-`headSha` must equal `CANDIDATE`. Wait for the run to finish successfully. The
-required result is exactly seven successful jobs: six native targets plus
-`coverage-merge`.
-
-A representative, conditional command sequence is:
+Stage only plan-owned hunks; never use `git add -A` and never absorb unrelated or
+pre-existing edits into the candidate. Commit the release documentation,
+caller-contract fixtures/tests, and any missing relied-on tests with entirely
+lowercase UTF-8 Conventional Commit titles and existing hooks enabled. Confirm
+the worktree is clean, then record the exact candidate SHA:
 
 ```bash
-cd core
+git status --porcelain
+test -z "$(git status --porcelain)" || exit 1
 CANDIDATE=$(git rev-parse HEAD)
-BRANCH=$(git rev-parse --abbrev-ref HEAD)
-
-# Only after explicit release approval:
-git remote get-url origin
-# abort unless this is the approved canonical github.com/outelier/core remote
-git push origin HEAD
-gh workflow run ci.yml --ref "$BRANCH"
-
-# Select the dispatched run filtered to this workflow, event, branch, and commit.
-RUN_ID=$(gh run list --workflow ci.yml --event workflow_dispatch \
-  --branch "$BRANCH" --commit "$CANDIDATE" --limit 1 --json databaseId --jq '.[0].databaseId')
-test -n "$RUN_ID" || exit 1
-RUN_SHA=$(gh run view "$RUN_ID" --json headSha --jq .headSha)
-test "$RUN_SHA" = "$CANDIDATE" || exit 1
-gh run watch "$RUN_ID" --exit-status || exit 1
-# Confirm seven successful jobs: six native targets plus coverage-merge.
-gh run view "$RUN_ID" --json jobs --jq '[.jobs[] | select(.conclusion == "success")] | length'
+printf '%s\n' "$CANDIDATE"
 ```
 
-Do not continue if the run is from a different event, ref, workflow, or SHA.
-Do not continue with fewer than seven successful jobs, even if every native job
-is green. This gate is pending until the authorized candidate exists and the
-hosted matrix runs.
+All subsequent verification uses that recorded SHA. Do not preflight or tag a
+dirty tree or a moving SHA. If a preserved pre-existing edit (for example the
+existing `docs/coverage-and-ci.md` edit) prevents a clean release checkout
+without explicit authorization to include it, stop and report the blocker rather
+than absorbing or discarding it.
 
-## Release refs
+Before recording the candidate, confirm the relied-on Core contracts are covered:
+`dist` strict-reader and checksum tests cover missing required keys, explicit
+`null` `os`/`arch` pairs, rejected `artifacts: null`, and checksum records emitted
+from `Artifact.Name` when `Name` differs from `Path`; the Core-owned commit-title
+check `perl scripts/check-commits-test` passes and its full test count and
+branch-coverage evidence are recorded separately from the hosted `check-commits`
+result and the Go coverage percentage. The suite must exercise every validator
+branch. No Perl branch-coverage tool is checked into Core or assumed available by
+this page; do not invent a tool or record an unperformed passing result. Obtain
+branch-coverage evidence from an actually available, documented method before
+tagging, or stop and report the missing branch-coverage method as a release
+blocker. Missing branch-coverage evidence blocks the tag and handoff; do not
+proceed until it is obtained or the plan gate is explicitly resolved. Also
+confirm configuration-error exit mapping and redaction tests match the selected
+rule. If a required test is missing, add it before the candidate; do not change a
+relied-on contract to match a test.
 
-The release has distinct refs with distinct roles:
+## Exact Go toolchain and local verification
 
-| Ref | Existing state | Action for `v0.1.1` |
-| --- | --- | --- |
-| Go module tag `v0.1.1` | Must not exist before the gates pass | Create only on `CANDIDATE` after all gates; immutable thereafter |
-| Go module tag `v0.1.0` | Exists; immutable historical release | Never move, delete, or recreate |
-| Reusable workflow alias `v0` | Exists; mutable workflow major alias | Leave unchanged if compatible and not explicitly approved to advance; may advance to `CANDIDATE` only with explicit approval and verified compatibility |
-| Evidence for every changed ref | The verified object it resolves to | `CANDIDATE` |
+Use Go `1.27.5` with the local toolchain for all outer Go invocations. Confirm
+that the same Go binary reports `go1.27.5`; `GOENV_VERSION` or another
+version-manager variable is not proof of the effective toolchain:
 
-Create the exact Go module tag `v0.1.1` only on the verified candidate SHA.
-`v0.1.1` is immutable and must not be moved after publication. `v0.1.0` must
-remain at its existing release revision. `v0` is not a substitute for the exact
-module version, and moving `v0` is not required for `v0.1.1` when the reusable
-workflow is unchanged and already compatible.
+```bash
+env GOTOOLCHAIN=local go env GOVERSION
+```
 
-Each Go module version is immutable. Never move or recreate an existing module
-tag to change its content, and never treat a module proxy or cache retag as a
-replacement for checksum verification. Checksums authenticate a module path and
-version; serving different content under the same version produces an
-authentication failure rather than replacing the recorded checksum. If a defect
-is found after publication, publish a new module version instead of retagging.
+The output must be `go1.27.5`. Run every outer Go verification command with
+`GOTOOLCHAIN=local`, including focused and fail-first tests, package and full
+suites, lint/format checks, coverage collection, `just release-check`, native
+CI, the merge runner, independent preflight, and post-tag resolution.
 
-Use both pins for their separate purposes. For the independent caller probe,
-keep the fixture’s names and quoting as shown so the test can mutate it to
-exercise invalid inputs:
+Verify the default `coverage/` path is absent before choosing the local gate.
+Never delete or move existing coverage artifacts to make room, never run
+`just release-check` when `coverage/` already exists, and do not run a redundant
+separate collection after `just release-check`.
+
+When `coverage/` is absent, run the full suite and `just release-check` from the
+`core/` checkout root. `just release-check` runs `lint`, the coverage collection
+into the now-absent `coverage/`, and `audit` (`go mod verify` and `govulncheck`):
+
+```bash
+test ! -e coverage || exit 1
+env GOTOOLCHAIN=local go test ./... -count=1
+env GOTOOLCHAIN=local just release-check
+```
+
+When `coverage/` already exists, do not overwrite it. Run the defined equivalent
+check instead from the `core/` checkout root, using a fresh absent dedicated
+output directory such as `coverage-release` for the collector (the unchanged
+collector with an explicit `--out`) and `just audit` for the audit checks:
+
+```bash
+test -e coverage || exit 1
+test ! -e coverage-release || exit 1
+env GOTOOLCHAIN=local go test ./... -count=1
+env GOTOOLCHAIN=local just lint
+env GOTOOLCHAIN=local go run ./cmd/covergate collect --out coverage-release
+env GOTOOLCHAIN=local just audit
+```
+
+This covers the full Core suite, lint/format checks, `just release-check` (or its
+documented equivalent, including `go mod verify` and `govulncheck`), and the
+existing statement-and-decision coverage gate. If any check fails, fix and commit
+a new candidate, record its new SHA, and repeat every gate.
+
+## Caller fixture and reusable workflow contract
+
+The reusable workflow remains version-agnostic: the caller supplies exactly two
+string inputs, `go-version` and `core-ref`, and no secrets. `core-ref` is the
+exact Go module tag consumed by the workflow; the reusable workflow alias in
+`uses:` is `@v0`. Use `v0.1.2` only as the target caller example, not as a claim
+that it is already published:
 
 ```yaml
 name: Consumer CI
@@ -132,119 +169,342 @@ jobs:
     uses: outelier/core/.github/workflows/reusable-go-ci.yml@v0
     with:
       go-version: "1.27.5"
-      core-ref: v0.1.1
+      core-ref: v0.1.2
 ```
 
-The `uses:` value is the reusable workflow major alias. `core-ref` is the exact
-Go module tag consumed by the workflow. Do not swap them, replace either with a
-branch or SHA, or claim that the alias itself proves the module revision. Record
-the resolved workflow commit SHA as provenance evidence rather than putting a
-SHA in the caller ref. If `v0` is left unchanged, the caller still uses `@v0`;
-if `v0` is advanced, it has the same caller shape.
+Do not swap the two pins, replace either with a branch, SHA, or alias, or place a
+SHA in `core-ref`. For the independent caller probe, keep the fixture's names
+and quoting as shown so the contract test can mutate it to exercise invalid
+inputs.
 
-The candidate’s caller-contract validator and tests must accept this exact
-`v0.1.1` caller shape and reject swapped values, a SHA, branch, alias, or
-inexact version in `core-ref`, and a SHA, branch, or non-major ref for the
-workflow. The historical `v0.1.0` fixture is not evidence for `v0.1.1`.
+The candidate's caller-contract validator and tests must accept that exact
+shape and reject:
 
-Run the caller-contract test from `core` with `CALLER_FIXTURE` pointing at the
-independent consumer file. The committed default fixture remains `v0.1.0`;
-the test also exercises an in-memory `v0.1.1` fixture, and an explicitly
-supplied `CALLER_FIXTURE` is asserted to be `core-ref: v0.1.1`:
+- swapped values, a SHA, branch, alias, or inexact version in `core-ref`;
+- malformed exact tags such as `v0.1.2+build` and `v0.1.2-rc.01` (build
+  metadata and leading-zero numeric prerelease identifiers are rejected);
+- a SHA, branch, or non-major ref for the workflow reference.
+
+Include a valid prerelease fixture (for example `v0.1.2-rc.1`) that the validator
+accepts so the checks do not reject all prereleases. A historical `v0.1.0` or
+`v0.1.1` fixture is not evidence for `v0.1.2`.
+
+Verify the caller fixture declares no `secrets:`, uses only
+`permissions: contents: read`, and makes exactly one job-level reusable call.
+The validator must reject `steps` or `runs-on` on the reusable-call job, write
+permissions or `secrets:` on an additional job, step-level workflow calls, and
+additional job-level `uses`. Verify the reusable workflow declares exactly the
+two string inputs and no secrets; checks out the consumer repository at
+`${{ github.sha }}`, never Core; validates both inputs before use in each job;
+runs `just check` with `CORE_COVERGATE_REF` set to the validated `core-ref`; uses
+current stable Action majors; and has no `continue-on-error`. Verify the merge
+job runs `covergate merge` from the **same validated exact `core-ref`** used for
+collection, validating the input before use; a green merge job by itself is not
+evidence that it used the pinned module.
+
+Run the caller-contract test from the `core/` checkout root with the independent
+consumer fixture path supplied explicitly as an absolute path.
+`TestReusableWorkflowCallerContract` is the actual external-fixture target test
+and expects `core-ref: v0.1.2`:
 
 ```bash
-CALLER_FIXTURE=<independent-consumer-caller-path> \
-  go test ./internal/covergate -run '^TestReusableWorkflowCallerContract(V011)?$'
+CALLER_FIXTURE=<absolute-path-to-independent-consumer-caller-yaml> \
+  env GOTOOLCHAIN=local go test ./internal/covergate \
+  -run '^TestReusableWorkflowCallerContract$'
 ```
+
+Consumer setup guidance must still require `/coverage/` in `.gitignore`,
+`*.go text eol=lf` in `.gitattributes`, and a portable `core_ref` variable using
+the exact released Core tag. Update that pin to `v0.1.2` only after publication
+and independent verification in the post-tag step. Fixture validation is
+necessary but does not replace the post-tag acceptance run.
+
+## Candidate CI gate
+
+After recording candidate-push approval, push the candidate commits together and
+verify their titles are entirely lowercase UTF-8 and were made with existing
+hooks enabled. This authorization does not authorize tagging. Before pushing,
+confirm from the `core/` checkout root that the recorded candidate is `HEAD`, the
+worktree is clean, `v0.1.2` is absent locally and remotely, and the canonical
+remote `main` is the candidate:
+
+```bash
+CANDIDATE_CHECK="$(git rev-parse HEAD)" || exit 1
+test "$CANDIDATE_CHECK" = "$CANDIDATE" || exit 1
+STATUS="$(git status --porcelain)" || exit 1
+test -z "$STATUS" || exit 1
+LOCAL_V012="$(git tag --list v0.1.2)" || exit 1
+test -z "$LOCAL_V012" || exit 1
+REMOTE_V012="$(git ls-remote --tags origin refs/tags/v0.1.2)" || exit 1
+test -z "$REMOTE_V012" || exit 1
+REMOTE_MAIN="$(git ls-remote origin refs/heads/main)" || exit 1
+test -n "$REMOTE_MAIN" || exit 1
+test "${REMOTE_MAIN%%[[:space:]]*}" = "$CANDIDATE" || exit 1
+```
+
+Every remote query captures output and checks the `git ls-remote` exit status
+before testing emptiness or comparing values, so a network or authentication
+failure fails closed instead of looking like an absent tag.
+
+Do not push a dirty tree, a moving SHA, or an unrecorded candidate, and do not
+tag under candidate-push approval.
+
+The coverage result at the exact pushed candidate SHA must be exactly seven
+successful jobs: six native targets plus `coverage-merge`:
+
+- `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`,
+  `windows/amd64`, `windows/arm64`
+- `coverage-merge`
+
+The separate `check-commits` workflow must also pass for that candidate commit.
+The seven coverage jobs alone do not satisfy the release gate.
+
+Select the coverage run by workflow, event, branch/ref, and commit, and verify
+its `headSha` equals the candidate. Confirm `coverage-merge` still enforces the
+six-platform matrix, the full 40-character `GITHUB_SHA`, CI provenance, a clean
+checkout, module/Go-version agreement, canonical report bytes, the inventory
+digest, source/decision/statement witness recomputation, and untaken
+statement/decision rejection. Confirm native CI and the merge job asserted
+`GOTOOLCHAIN=local` and `go env GOVERSION` equal to `go1.27.5`. Record exact run
+URLs and results for all seven coverage jobs and the separate `check-commits`
+workflow. If the candidate changes, repeat candidate preparation and this gate
+with a new recorded SHA.
 
 ## Independent preflight before tagging
 
 Use an existing independent consumer checkout or module outside the Core
 checkout; do not copy the Core repository and do not create a temporary
-workspace. Fetch Core by the candidate commit SHA, verify its dependencies, and
-build against its exported packages. This checks candidate usability without
-creating a tag. Record the resolved pseudo-version and `CANDIDATE` as
-provenance.
+workspace. Confirm the same Go binary reports `go1.27.5` with
+`env GOTOOLCHAIN=local go env GOVERSION`, and run every outer Go invocation with
+`GOTOOLCHAIN=local`. Fetch Core by the candidate commit SHA, verify its
+dependencies, build against its exported packages, and validate the caller
+fixture. This checks candidate usability without creating a tag. Record the
+resolved pseudo-version and the candidate SHA as provenance.
 
-Separately validate a caller fixture in that independent consumer location that
-uses `@v0` for the workflow and `core-ref: v0.1.1`, rejecting swapped values.
-Check that `v0.1.1` does not exist locally or on the canonical remote. Record
-the current peeled SHAs of `v0.1.0` and `v0`, and the unpeeled remote object ID
-of `refs/tags/v0`. `v0.1.0` must remain at its historical revision; `v0` must
-remain at its recorded revision unless advancement to `CANDIDATE` is explicitly
-approved. The unpeeled ID is the expected ref value for a force-with-lease.
-The caller fixture validates contract shape, not resolution of unpublished refs.
+## Pre-tag documentation readiness
+
+Confirm the following maintainer pages are complete at the recorded candidate:
+
+- `core/docs/coverage-and-ci.md`
+- `core/docs/execution-and-git.md`
+- `core/docs/releasing-core.md`
+
+Review the actual linked `documentation/` change prepared by the release tasks,
+covering at least `documentation/content/4.references/5.cli-contract.md` and the
+affected product CLI pages. Confirm unreleased labeling, correct links, and
+ready-to-publish content, and record the reviewed documentation revision or
+snapshot alongside the Core candidate and applicable site verification.
+
+A note or an unstarted handoff is not readiness. The tag is blocked until both
+deliverables are ready. Runnable examples and consumer pins wait for independent
+post-tag verification; the availability announcement also waits for authorized
+public documentation publication.
+
+## Pre-tag checks and publication approval
+
+After every gate above passes, recheck that:
+
+- the recorded candidate SHA is still `HEAD` and matches the canonical remote
+  `main`;
+- the worktree is clean;
+- the target tag `v0.1.2` is absent locally and remotely;
+- existing module tags `v0.1.0` and `v0.1.1` are unchanged;
+- the current peeled commit and unpeeled remote object ID of `v0` have been
+  recorded.
+
+These identity checks are read-only and run from the `core/` checkout root; do
+not run any command that moves, recreates, deletes, or force-pushes `v0` or any
+existing module tag. Fill the `RECORDED_*` values from previously recorded
+release evidence before running:
+
+```bash
+RECORDED_V010_PEELED=<recorded-peeled-v0.1.0-commit-sha>
+RECORDED_V010_OBJECT=<recorded-unpeeled-remote-v0.1.0-object-id>
+RECORDED_V011_PEELED=<recorded-peeled-v0.1.1-commit-sha>
+RECORDED_V011_OBJECT=<recorded-unpeeled-remote-v0.1.1-object-id>
+RECORDED_V0_PEELED=<recorded-peeled-v0-commit-sha>
+RECORDED_V0_OBJECT=<recorded-unpeeled-remote-v0-object-id>
+
+CANDIDATE_CHECK="$(git rev-parse HEAD)" || exit 1
+test "$CANDIDATE_CHECK" = "$CANDIDATE" || exit 1
+STATUS="$(git status --porcelain)" || exit 1
+test -z "$STATUS" || exit 1
+LOCAL_V012="$(git tag --list v0.1.2)" || exit 1
+test -z "$LOCAL_V012" || exit 1
+# Local absence: the command must print nothing and fail.
+git rev-parse -q --verify refs/tags/v0.1.2 && exit 1
+
+REMOTE_MAIN="$(git ls-remote origin refs/heads/main)" || exit 1
+test -n "$REMOTE_MAIN" || exit 1
+test "${REMOTE_MAIN%%[[:space:]]*}" = "$CANDIDATE" || exit 1
+
+REMOTE_V010_OBJECT="$(git ls-remote origin 'refs/tags/v0.1.0')" || exit 1
+REMOTE_V010_PEELED="$(git ls-remote origin 'refs/tags/v0.1.0^{}')" || exit 1
+REMOTE_V011_OBJECT="$(git ls-remote origin 'refs/tags/v0.1.1')" || exit 1
+REMOTE_V011_PEELED="$(git ls-remote origin 'refs/tags/v0.1.1^{}')" || exit 1
+REMOTE_V012_UNPEELED="$(git ls-remote origin 'refs/tags/v0.1.2')" || exit 1
+REMOTE_V012="$(git ls-remote origin 'refs/tags/v0.1.2^{}')" || exit 1
+REMOTE_V0_PEELED="$(git ls-remote origin 'refs/tags/v0^{}')" || exit 1
+REMOTE_V0_OBJECT="$(git ls-remote origin 'refs/tags/v0')" || exit 1
+
+test -n "$REMOTE_V010_OBJECT" && test -n "$REMOTE_V010_PEELED" || exit 1
+test -n "$REMOTE_V011_OBJECT" && test -n "$REMOTE_V011_PEELED" || exit 1
+test -z "$REMOTE_V012_UNPEELED" || exit 1
+test -z "$REMOTE_V012" || exit 1
+test -n "$REMOTE_V0_PEELED" && test -n "$REMOTE_V0_OBJECT" || exit 1
+test "${REMOTE_V010_OBJECT%%[[:space:]]*}" = "$RECORDED_V010_OBJECT" || exit 1
+test "${REMOTE_V010_PEELED%%[[:space:]]*}" = "$RECORDED_V010_PEELED" || exit 1
+test "${REMOTE_V011_OBJECT%%[[:space:]]*}" = "$RECORDED_V011_OBJECT" || exit 1
+test "${REMOTE_V011_PEELED%%[[:space:]]*}" = "$RECORDED_V011_PEELED" || exit 1
+test "${REMOTE_V0_PEELED%%[[:space:]]*}" = "$RECORDED_V0_PEELED" || exit 1
+test "${REMOTE_V0_OBJECT%%[[:space:]]*}" = "$RECORDED_V0_OBJECT" || exit 1
+```
+
+Every remote query captures output and checks its `git ls-remote` exit status
+before testing emptiness or comparing values. Confirm the queries report no
+unpeeled `refs/tags/v0.1.2` and no peeled `v0.1.2^{}`; querying both ensures an
+existing lightweight tag cannot pass. Record both the peeled SHA and unpeeled
+remote object ID for `v0.1.0` and `v0.1.1`, plus the peeled commit and unpeeled
+remote object ID of `v0`; each value must equal the recorded value, and any
+mismatch blocks release. Comparing both identities ensures a replaced tag object
+at the same peeled commit cannot escape detection. These checks must not modify
+any ref.
+
+Record explicit publication approval (approver and time) for the recorded
+candidate. Confirm every task in the release plan is complete and the evidence
+records the seven coverage-job conclusions and URLs, the separate `check-commits`
+result and URL, the full `scripts/check-commits-test` pass and test count, and the
+branch-coverage evidence from an actually available documented method. If no
+branch-coverage method is available, record that as an explicit release blocker;
+publication approval cannot be granted and the tag and handoff remain blocked
+until it is resolved. Also record the candidate SHA, independent preflight, and
+pre-tag documentation readiness.
 
 ## Authorized publication
 
-After the candidate passes review, the seven hosted jobs, and preflight, an
-explicitly authorized release operator can create and push `v0.1.1`. Recheck
-that the worktree is clean, `HEAD` and the canonical remote’s `main` still
-match `CANDIDATE`, `v0.1.1` is absent, `v0.1.0` is unchanged, and the current
-peeled SHA of `v0` has been recorded. Do not overwrite `v0.1.0` or `v0.1.1`.
+Only after publication approval, create the annotated exact module tag `v0.1.2`
+on the recorded candidate and push it from the `core/` checkout root. Do not
+move, delete, recreate, or force-push any existing module tag or the `v0` alias.
+Do not create the tag while branch-coverage evidence is missing or unresolved:
 
 ```bash
 CANDIDATE=<exact-40-character-commit-sha>
-git tag -a v0.1.1 "$CANDIDATE" -m "core v0.1.1"
-git push origin refs/tags/v0.1.1
+git tag -a v0.1.2 "$CANDIDATE" -m "core v0.1.2"
+git push origin refs/tags/v0.1.2
 ```
 
-Only if explicitly approved and compatibility of the reusable workflow has
-been verified, advance the existing mutable alias `v0` separately; otherwise
-leave `v0` untouched:
+Go module tags are immutable. Never move or recreate an existing module tag to
+change its content, and never treat a module proxy or cache retag as a
+replacement for checksum verification. If a defect is found after publication,
+publish a new module version instead of retagging. The `v0` alias stays
+unchanged and strictly read-only; this procedure contains no command to move it.
+
+## Post-tag verification and handoff
+
+After pushing, independently resolve the published module and the existing
+workflow reference from an existing independent consumer module directory outside
+the Core checkout (not a copy or temporary workspace), using remote resolution
+rather than local refs. Confirm the same Go binary reports `go1.27.5` with
+`env GOTOOLCHAIN=local go env GOVERSION`, then run every module-resolution
+command with `GOWORK=off` and `GOTOOLCHAIN=local`:
 
 ```bash
-PREVIOUS_V0_OBJECT=<recorded-unpeeled-remote-ref-object-id>
-git tag -f -a v0 "$CANDIDATE" -m "Reusable workflow major v0"
-git push "--force-with-lease=refs/tags/v0:$PREVIOUS_V0_OBJECT" origin refs/tags/v0
+env GOTOOLCHAIN=local go env GOVERSION
+env GOTOOLCHAIN=local GOWORK=off go list -m -json github.com/outelier/core@v0.1.2 || exit 1
+env GOTOOLCHAIN=local GOWORK=off go mod download -json github.com/outelier/core@v0.1.2 || exit 1
+
+# In an existing independent consumer module that requires v0.1.2:
+env GOTOOLCHAIN=local GOWORK=off go mod verify || exit 1
+
+REMOTE_V010_OBJECT="$(git ls-remote https://github.com/outelier/core 'refs/tags/v0.1.0')" || exit 1
+REMOTE_V010_PEELED="$(git ls-remote https://github.com/outelier/core 'refs/tags/v0.1.0^{}')" || exit 1
+REMOTE_V011_OBJECT="$(git ls-remote https://github.com/outelier/core 'refs/tags/v0.1.1')" || exit 1
+REMOTE_V011_PEELED="$(git ls-remote https://github.com/outelier/core 'refs/tags/v0.1.1^{}')" || exit 1
+REMOTE_V012="$(git ls-remote https://github.com/outelier/core 'refs/tags/v0.1.2^{}')" || exit 1
+REMOTE_V0_PEELED="$(git ls-remote https://github.com/outelier/core 'refs/tags/v0^{}')" || exit 1
+REMOTE_V0_OBJECT="$(git ls-remote https://github.com/outelier/core 'refs/tags/v0')" || exit 1
+
+test -n "$REMOTE_V010_OBJECT" && test -n "$REMOTE_V010_PEELED" || exit 1
+test -n "$REMOTE_V011_OBJECT" && test -n "$REMOTE_V011_PEELED" || exit 1
+test -n "$REMOTE_V012" || exit 1
+test -n "$REMOTE_V0_PEELED" && test -n "$REMOTE_V0_OBJECT" || exit 1
+
+test "${REMOTE_V010_OBJECT%%[[:space:]]*}" = "$RECORDED_V010_OBJECT" || exit 1
+test "${REMOTE_V010_PEELED%%[[:space:]]*}" = "$RECORDED_V010_PEELED" || exit 1
+test "${REMOTE_V011_OBJECT%%[[:space:]]*}" = "$RECORDED_V011_OBJECT" || exit 1
+test "${REMOTE_V011_PEELED%%[[:space:]]*}" = "$RECORDED_V011_PEELED" || exit 1
+test "${REMOTE_V012%%[[:space:]]*}" = "$CANDIDATE" || exit 1
+test "${REMOTE_V0_PEELED%%[[:space:]]*}" = "$RECORDED_V0_PEELED" || exit 1
+test "${REMOTE_V0_OBJECT%%[[:space:]]*}" = "$RECORDED_V0_OBJECT" || exit 1
 ```
 
-Never retag `v0.1.0`, and never force-push `v0.1.1`.
+Carry forward the `RECORDED_*` values captured before tagging. Every remote
+query captures output and checks its `git ls-remote` exit status before testing
+emptiness or comparing values, so network or authentication errors fail closed.
+Record the authenticated module checksum and each resolved ref. Compare the
+peeled `v0.1.2` tag (`v0.1.2^{}`) and the independently resolved module against
+the recorded candidate commit: both must identify that commit. Compare both the
+unpeeled object ID and the peeled SHA of `v0.1.0` and `v0.1.1`, and the unpeeled
+object ID and peeled SHA of `v0`, against their pre-tag recorded values: all must
+match exactly. Record every comparison; any mismatch stops the handoff.
 
-## Verify the published refs independently
+Verify the reusable workflow with an authorized Core-owned acceptance run or an
+existing independent consumer fixture that uses the final `@v0` workflow and
+`core-ref: v0.1.2`; require successful collect and merge. An authorized Core
+release verifier with read access to Actions metadata records the run URL,
+attempt, and actual `referenced_workflows[].sha`. `git ls-remote` alone does not
+establish which workflow revision the run used. Compare the actual
+`referenced_workflows[].sha` with the peeled `v0` revision (`v0^{}`) recorded
+before tagging, and verify both the peeled SHA and unpeeled object ID are
+unchanged. Any mismatch or failed pairing stops the handoff; do not write or
+substitute the workflow ref.
 
-After publication, resolve the exact Go module and the workflow alias from an
-independent consumer checkout or module outside Core, using remote resolution
-rather than local refs and without copying repositories or creating a temporary
-workspace. The module must report `v0.1.1`, the authenticated checksum must
-match the checksum database, and `v0.1.1` must peel to `CANDIDATE`. In an
-independent consumer module that requires `v0.1.1`, `GOWORK=off go mod verify`
-must pass.
-
-```bash
-CANDIDATE=<exact-40-character-commit-sha>
-
-GOWORK=off go list -m -json github.com/outelier/core@v0.1.1
-GOWORK=off go mod download -json github.com/outelier/core@v0.1.1
-
-# Record Version, Sum, GoModSum, and the VCS origin from the output above.
-# In an existing independent consumer module that requires v0.1.1:
-GOWORK=off go mod verify
-
-git ls-remote \
-  https://github.com/outelier/core \
-  'refs/tags/v0.1.0^{}' 'refs/tags/v0.1.1^{}' 'refs/tags/v0^{}'
-```
-
-The independently resolved `v0.1.1` must peel to the verified candidate SHA,
-`v0.1.0` must still peel to its historical SHA, and the resolved revision must
-contain `.github/workflows/reusable-go-ci.yml`. The `v0^{}` result must equal
-either the recorded previous `v0` SHA (unchanged) or `CANDIDATE` (only if an
-advance was explicitly approved); do not assume `v0` points to `CANDIDATE`.
-Validate the independent caller fixture; the validator must reject swapped
-values and non-exact refs. Record the actual reusable workflow resolution SHA
-from the authorized caller run metadata (`referenced_workflows[].sha`) rather
-than deriving it from local refs. Independent resolution is a release gate, not
-an optional follow-up. Downstream product adoption must not start until the
-module tag and the chosen workflow-alias state resolve independently.
+For the consumer used for acceptance, verify the effective
+`github.com/outelier/core` module is `v0.1.2` with the authenticated checksum and
+no unintended `replace`, its CI pin is `core-ref: v0.1.2`, and its local coverage
+recipe default is `v0.1.2` with its `CORE_COVERGATE_REF` override verified. Record
+the consumer verification and stop the handoff on any mismatch. Block handoff if the final `@v0`/`core-ref: v0.1.2` pairing is unverified or if
+branch-coverage evidence remains missing or unresolved. If any post-tag
+verification, identity comparison, consumer check, or the acceptance run fails
+or mismatches, stop the handoff and report the failure; do not move, delete, or
+recreate the tag.
 
 ## Release evidence
 
-Record the seven job conclusions, `CANDIDATE`, independent preflight, the
-authenticated module checksum, each post-push ref resolution, and whether `v0`
-stayed at its recorded SHA or was explicitly advanced to `CANDIDATE`. If a
-required ref fails to resolve to its expected SHA, stop downstream adoption and
-investigate; do not move an exact module tag or claim that a proxy retag or
-checksum replacement repairs it. Keep the historical `v0.1.0` evidence separate
-from `v0.1.1` evidence. This procedure does not deploy the user documentation
-site.
+Record:
+
+- the exact tag `v0.1.2`;
+- the exact Core commit and candidate SHA;
+- the seven coverage-job conclusions and run URLs, and the separate
+  `check-commits` result and run URL;
+- the `scripts/check-commits-test` result and full test count, plus the
+  branch-coverage evidence from an actually available documented method; missing
+  or unresolved branch-coverage evidence is an explicit blocker that prevents
+  tagging and handoff;
+- the independent preflight result and resolved pseudo-version;
+- the authenticated module checksum;
+- each post-push resolved ref, the acceptance run URL and attempt, the actual
+  `referenced_workflows[].sha`, and the final peeled `v0` revision;
+- the recorded identity comparisons: the peeled `v0.1.2` tag and the independently
+  resolved module both identify the recorded candidate commit; both the unpeeled
+  object ID and peeled SHA of `v0.1.0` and `v0.1.1`, and both the unpeeled object
+  ID and peeled SHA of `v0`, match their pre-tag recorded values; the acceptance
+  run's actual `referenced_workflows[].sha` matches the final peeled `v0`
+  revision; and the consumer has no unintended `replace`, with its CI pin, local
+  coverage default, and `CORE_COVERGATE_REF` override verified;
+- before/after proof that both the peeled SHA and unpeeled object ID of the
+  existing `v0` ref stayed unchanged;
+- the linked, reviewed public `documentation/` change and confirmation that
+  neither product's implementation was modified by the Core release plan.
+
+Keep the historical evidence for `v0.1.0` and `v0.1.1` separate from the `v0.1.2`
+evidence. Record the optional policy contract (`UsagePolicy`, `JSONStreamPolicy`,
+`JSONErrorPolicy`), the collector's frozen `GOTOOLCHAIN=local` contract, the
+configurable covergate timeout contract (`DefaultTimeout`, `Options.Timeout`,
+`--timeout`), and the linked public documentation change. After publication and
+independent verification, update Core maintainer release evidence and any
+affected public availability and pin guidance directly in `documentation/`.
+Actual product module pin updates belong to the product plans. This procedure
+does not deploy the user documentation site, and the availability announcement is
+blocked until the separate public documentation change is published and
+independent verification succeeds.

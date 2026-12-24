@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func positiveCollectFixture(t *testing.T) string {
@@ -328,7 +329,7 @@ func TestNothing(t *testing.T) {}
 	}
 	root, inst := instrumentFixture(t, files)
 	set := SourceSet{Module: ModuleInfo{Root: root, GOOS: "test", GOARCH: "test"}}
-	_, _, err := collectDecisions(set, inst, t.TempDir())
+	_, _, err := collectDecisions(set, inst, t.TempDir(), DefaultTimeout)
 	if err == nil {
 		t.Fatal("collectDecisions accepted an empty decision measurement")
 	}
@@ -371,6 +372,29 @@ func TestCollectRejectsBuildFailure(t *testing.T) {
 	}
 }
 
+func TestBaseEnvironmentDiscardsInheritedGOTOOLCHAINAndPinsLocal(t *testing.T) {
+	env := baseEnvironment([]string{
+		"COVERGATE_UNRELATED=keep",
+		"GOTOOLCHAIN=auto",
+	}, false)
+	count := 0
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, "GOTOOLCHAIN=") {
+			continue
+		}
+		count++
+		if entry != "GOTOOLCHAIN=local" {
+			t.Fatalf("baseEnvironment child GOTOOLCHAIN entry = %q, want GOTOOLCHAIN=local", entry)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("baseEnvironment child GOTOOLCHAIN entries = %d, want exactly one: %v", count, env)
+	}
+	if got := environmentValue(env, "COVERGATE_UNRELATED"); got != "keep" {
+		t.Fatalf("baseEnvironment dropped unrelated inherited entry: %q", got)
+	}
+}
+
 func TestCollectIgnoresCoverageAlteringEnvironment(t *testing.T) {
 	t.Setenv("GITHUB_SHA", "")
 	t.Setenv("GOFLAGS", "-tags=never -coverpkg=./cmd/child")
@@ -378,7 +402,7 @@ func TestCollectIgnoresCoverageAlteringEnvironment(t *testing.T) {
 	t.Setenv("CGO_ENABLED", "0")
 	t.Setenv("GOEXPERIMENT", "bogus")
 	t.Setenv("GOENV", "bogus")
-	t.Setenv("GOTOOLCHAIN", "local")
+	t.Setenv("GOTOOLCHAIN", "auto")
 	t.Setenv("GODEBUG", "x")
 	root := positiveCollectFixture(t)
 	out := t.TempDir()
@@ -387,7 +411,7 @@ func TestCollectIgnoresCoverageAlteringEnvironment(t *testing.T) {
 		t.Fatalf("GOFLAGS changed the denominator: %v", inv.Sources)
 	}
 	build := rep.Provenance.Build
-	if build.GOFLAGS != "" || build.CGOEnabled != "0" || build.CGOProbeEnabled != "1" || build.GOENV != "off" || build.GOTOOLCHAIN != "auto" || build.GOEXPERIMENT != "" || build.GODEBUG != "" {
+	if build.GOFLAGS != "" || build.CGOEnabled != "0" || build.CGOProbeEnabled != "1" || build.GOENV != "off" || build.GOTOOLCHAIN != "local" || build.GOEXPERIMENT != "" || build.GODEBUG != "" {
 		t.Fatalf("frozen build context not recorded exactly: %+v", build)
 	}
 }
@@ -493,7 +517,7 @@ func TestScrubbedChild(t *testing.T) {
 	}
 	root, inst := instrumentFixture(t, files)
 	set := SourceSet{Module: ModuleInfo{Root: root, GOOS: "test", GOARCH: "test"}}
-	_, _, err := collectDecisions(set, inst, t.TempDir())
+	_, _, err := collectDecisions(set, inst, t.TempDir(), DefaultTimeout)
 	if err == nil {
 		t.Fatal("collectDecisions silently accepted a scrubbed child with no hits")
 	}
@@ -739,7 +763,7 @@ func TestCollectStatementsCleansOwnedGOTMPDIROnFailure(t *testing.T) {
 		t.Fatalf("SelectSources: %v", err)
 	}
 	work := t.TempDir()
-	if _, _, _, err := collectStatements(set, work); err == nil {
+	if _, _, _, err := collectStatements(set, work, DefaultTimeout); err == nil {
 		t.Fatal("collectStatements accepted a failing test run")
 	}
 	if _, err := os.Stat(filepath.Join(work, "gotmp-statement")); !os.IsNotExist(err) {
@@ -1542,7 +1566,7 @@ func TestVerifySourceSelectionRejectsCgoProbeChanges(t *testing.T) {
 }
 
 func TestCollectStatementsRejectsEmptyPackageSet(t *testing.T) {
-	_, _, _, err := collectStatements(SourceSet{}, t.TempDir())
+	_, _, _, err := collectStatements(SourceSet{}, t.TempDir(), DefaultTimeout)
 	if err == nil || !strings.Contains(err.Error(), "requires at least one selected package") {
 		t.Fatalf("empty package set error = %v", err)
 	}
@@ -1550,7 +1574,7 @@ func TestCollectStatementsRejectsEmptyPackageSet(t *testing.T) {
 
 func TestCollectStatementsRejectsUnusableWorkDirectory(t *testing.T) {
 	work := writeTestFile(t, t.TempDir(), "work", "not a directory")
-	if _, _, _, err := collectStatements(SourceSet{}, work); err == nil {
+	if _, _, _, err := collectStatements(SourceSet{}, work, DefaultTimeout); err == nil {
 		t.Fatal("collectStatements accepted a work file")
 	} else if !strings.Contains(err.Error(), "GOTMPDIR") {
 		t.Fatalf("work file error = %v", err)
@@ -1559,7 +1583,7 @@ func TestCollectStatementsRejectsUnusableWorkDirectory(t *testing.T) {
 
 func TestCollectDecisionsRejectsUnusableWorkDirectory(t *testing.T) {
 	workFile := writeTestFile(t, t.TempDir(), "work", "not a directory")
-	if _, _, err := collectDecisions(SourceSet{}, nil, workFile); err == nil {
+	if _, _, err := collectDecisions(SourceSet{}, nil, workFile, DefaultTimeout); err == nil {
 		t.Fatal("collectDecisions accepted a work file")
 	} else if !strings.Contains(err.Error(), "hit directory") {
 		t.Fatalf("work file error = %v", err)
@@ -1567,14 +1591,14 @@ func TestCollectDecisionsRejectsUnusableWorkDirectory(t *testing.T) {
 
 	work := t.TempDir()
 	writeTestFile(t, work, "gotmp-decision", "not a directory")
-	if _, _, err := collectDecisions(SourceSet{}, nil, work); err == nil {
+	if _, _, err := collectDecisions(SourceSet{}, nil, work, DefaultTimeout); err == nil {
 		t.Fatal("collectDecisions accepted a blocked decision GOTMPDIR")
 	} else if !strings.Contains(err.Error(), "decision GOTMPDIR") {
 		t.Fatalf("blocked GOTMPDIR error = %v", err)
 	}
 
 	instrumented := &Instrumented{OverlayPath: `overlay"with'quotes.json`}
-	if _, _, err := collectDecisions(SourceSet{}, instrumented, t.TempDir()); err == nil {
+	if _, _, err := collectDecisions(SourceSet{}, instrumented, t.TempDir(), DefaultTimeout); err == nil {
 		t.Fatal("collectDecisions accepted an unquotable overlay path")
 	} else if !strings.Contains(err.Error(), "both quote styles") {
 		t.Fatalf("overlay error = %v", err)
@@ -1898,7 +1922,7 @@ func TestCollectIntoRejectsUnusableWorkDirectory(t *testing.T) {
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 		t.Setenv(name, blocked)
 	}
-	err := collectInto(out, SourceSet{Module: ModuleInfo{Root: t.TempDir()}}, Provenance{})
+	err := collectInto(out, SourceSet{Module: ModuleInfo{Root: t.TempDir()}}, Provenance{}, DefaultTimeout)
 	if err == nil || !strings.Contains(err.Error(), "create work directory") {
 		t.Fatalf("error = %v, want create work directory", err)
 	}
@@ -1991,7 +2015,7 @@ func TestUsed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SelectSources: %v", err)
 	}
-	_, _, _, err = collectStatements(set, t.TempDir())
+	_, _, _, err = collectStatements(set, t.TempDir(), DefaultTimeout)
 	if err == nil || !strings.Contains(err.Error(), "outside owned GOTMPDIR") {
 		t.Fatalf("error = %v, want outside owned GOTMPDIR", err)
 	}
@@ -2081,8 +2105,441 @@ func replaceEnv(env []string, name, value string) []string {
 	if err != nil {
 		t.Fatalf("SelectSources: %v", err)
 	}
-	_, _, _, err = collectStatements(set, t.TempDir())
+	_, _, _, err = collectStatements(set, t.TempDir(), DefaultTimeout)
 	if err == nil || !strings.Contains(err.Error(), "parse subprocess coverage") {
 		t.Fatalf("error = %v, want parse subprocess coverage", err)
+	}
+}
+
+const (
+	testGoWrapperLogEnv  = "COVERGATE_TEST_GO_LOG"
+	testGoWrapperFailEnv = "COVERGATE_TEST_GO_FAIL"
+	testGoWrapperRealEnv = "COVERGATE_TEST_REAL_GO"
+)
+
+const testGoWrapperSource = `package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+func main() {
+	args := os.Args[1:]
+	if dir := os.Getenv("COVERGATE_TEST_GO_LOG"); dir != "" {
+		data, err := json.Marshal(args)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		file, err := os.CreateTemp(dir, "call-*.json")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if _, err := file.Write(data); err != nil {
+			file.Close()
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if err := file.Close(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	if len(args) > 0 && args[0] == "test" {
+		phase := ""
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "-covermode=") {
+				phase = "statement"
+			}
+			if strings.HasPrefix(arg, "-overlay=") {
+				phase = "decision"
+			}
+		}
+		fail := os.Getenv("COVERGATE_TEST_GO_FAIL")
+		if phase != "" && (fail == "both" || fail == phase) {
+			fmt.Fprintln(os.Stderr, "panic: test timed out after 10m0s")
+			os.Exit(2)
+		}
+	}
+	realGo := os.Getenv("COVERGATE_TEST_REAL_GO")
+	if realGo == "" {
+		fmt.Fprintln(os.Stderr, "covergate test wrapper: missing real go path")
+		os.Exit(1)
+	}
+	cmd := exec.Command(realGo, args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		if exit, ok := err.(*exec.ExitError); ok {
+			os.Exit(exit.ExitCode())
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+`
+
+func installTestGoWrapper(t *testing.T) string {
+	t.Helper()
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("locate go: %v", err)
+	}
+	realGo, err = filepath.Abs(realGo)
+	if err != nil {
+		t.Fatalf("resolve go: %v", err)
+	}
+	dir := t.TempDir()
+	writeTestFile(t, dir, "go.mod", "module covergategowrapper\n\ngo 1.27.5\n")
+	writeTestFile(t, dir, "main.go", testGoWrapperSource)
+	binary := filepath.Join(dir, "go")
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	build := exec.Command(realGo, "build", "-o", binary, ".")
+	build.Dir = dir
+	build.Env = append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build go wrapper: %v\n%s", err, out)
+	}
+	logDir := t.TempDir()
+	t.Setenv(testGoWrapperLogEnv, logDir)
+	t.Setenv(testGoWrapperRealEnv, realGo)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return logDir
+}
+
+func readRecordedGoTestCalls(t *testing.T, logDir string) (statement, decision []string) {
+	t.Helper()
+	entries, err := os.ReadDir(logDir)
+	if err != nil {
+		t.Fatalf("read go wrapper log: %v", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			t.Fatalf("unexpected directory in go wrapper log: %s", entry.Name())
+		}
+		data, err := os.ReadFile(filepath.Join(logDir, entry.Name()))
+		if err != nil {
+			t.Fatalf("read go wrapper log entry: %v", err)
+		}
+		var args []string
+		if err := json.Unmarshal(data, &args); err != nil {
+			t.Fatalf("decode go wrapper log entry: %v", err)
+		}
+		if len(args) == 0 || args[0] != "test" {
+			continue
+		}
+		isStatement := containsArg(args, "-covermode=atomic")
+		isDecision := hasArgPrefix(args, "-overlay=")
+		switch {
+		case isStatement && !isDecision:
+			if statement != nil {
+				t.Fatalf("duplicate statement go test call: %v", args)
+			}
+			statement = args
+		case isDecision && !isStatement:
+			if decision != nil {
+				t.Fatalf("duplicate decision go test call: %v", args)
+			}
+			decision = args
+		default:
+			t.Fatalf("unexpected go test call: %v", args)
+		}
+	}
+	if statement == nil || decision == nil {
+		t.Fatalf("go test calls = statement %v, decision %v; want both", statement, decision)
+	}
+	return statement, decision
+}
+
+func containsArg(args []string, want string) bool {
+	for _, arg := range args {
+		if arg == want {
+			return true
+		}
+	}
+	return false
+}
+
+func hasArgPrefix(args []string, prefix string) bool {
+	for _, arg := range args {
+		if strings.HasPrefix(arg, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func requireSingleTimeoutArg(t *testing.T, args []string, want string) {
+	t.Helper()
+	count := 0
+	for _, arg := range args {
+		lower := strings.ToLower(arg)
+		if !strings.HasPrefix(lower, "-timeout") &&
+			!strings.HasPrefix(lower, "--timeout") &&
+			!strings.HasPrefix(lower, "-test.timeout") &&
+			!strings.HasPrefix(lower, "--test.timeout") {
+			continue
+		}
+		if !strings.HasPrefix(arg, "-timeout=") {
+			t.Fatalf("unexpected timeout spelling %q in %v", arg, args)
+		}
+		count++
+		if arg != want {
+			t.Fatalf("timeout arg = %q, want %q in %v", arg, want, args)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("timeout args = %d, want 1 in %v", count, args)
+	}
+}
+
+func TestCollectTimeoutAppliedToBothRuns(t *testing.T) {
+	cases := []struct {
+		name    string
+		timeout time.Duration
+		want    string
+	}{
+		{name: "default", timeout: 0, want: "-timeout=10m0s"},
+		{name: "configured", timeout: 20 * time.Minute, want: "-timeout=20m0s"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITHUB_SHA", "")
+			logDir := installTestGoWrapper(t)
+			root := positiveCollectFixture(t)
+			if err := Collect(Options{Dir: root, Out: t.TempDir(), Timeout: tc.timeout}); err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+			statement, decision := readRecordedGoTestCalls(t, logDir)
+			requireSingleTimeoutArg(t, statement, tc.want)
+			requireSingleTimeoutArg(t, decision, tc.want)
+
+			for _, want := range []string{
+				"-json", "-count=1", "-work", "-covermode=atomic",
+				"-coverpkg=example.com/fixture/cmd/child,example.com/fixture/lib",
+				"./...",
+			} {
+				if !containsArg(statement, want) {
+					t.Fatalf("statement args missing %q: %v", want, statement)
+				}
+			}
+			if !hasArgPrefix(statement, "-coverprofile=") {
+				t.Fatalf("statement args missing -coverprofile: %v", statement)
+			}
+			for _, want := range []string{"-json", "-count=1", "./..."} {
+				if !containsArg(decision, want) {
+					t.Fatalf("decision args missing %q: %v", want, decision)
+				}
+			}
+			if !hasArgPrefix(decision, "-overlay=") {
+				t.Fatalf("decision args missing -overlay: %v", decision)
+			}
+			for _, forbidden := range []string{"-covermode=atomic", "-work"} {
+				if containsArg(decision, forbidden) {
+					t.Fatalf("decision args unexpectedly contain %q: %v", forbidden, decision)
+				}
+			}
+		})
+	}
+}
+
+func TestCollectRejectsNegativeTimeout(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	root := positiveCollectFixture(t)
+	t.Run("absent output", func(t *testing.T) {
+		parent := t.TempDir()
+		out := filepath.Join(parent, "absent")
+		err := Collect(Options{Dir: root, Out: out, Timeout: -time.Second})
+		if err == nil || !strings.Contains(err.Error(), "timeout") {
+			t.Fatalf("error = %v, want timeout rejection", err)
+		}
+		if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+			t.Fatalf("negative timeout touched --out: %v", statErr)
+		}
+		entries, readErr := os.ReadDir(parent)
+		if readErr != nil {
+			t.Fatalf("read parent: %v", readErr)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("negative timeout created entries: %v", entries)
+		}
+	})
+	t.Run("populated output", func(t *testing.T) {
+		out := t.TempDir()
+		known := map[string]string{
+			"inventory.json": "stale inventory\n",
+			"report.json":    "stale report\n",
+			"failure.json":   "stale failure\n",
+			"sentinel.txt":   "untouched\n",
+		}
+		for name, content := range known {
+			writeTestFile(t, out, name, content)
+		}
+		err := Collect(Options{Dir: root, Out: out, Timeout: -time.Second})
+		if err == nil || !strings.Contains(err.Error(), "timeout") {
+			t.Fatalf("error = %v, want timeout rejection", err)
+		}
+		entries, readErr := os.ReadDir(out)
+		if readErr != nil {
+			t.Fatalf("read out: %v", readErr)
+		}
+		if len(entries) != len(known) {
+			t.Fatalf("negative timeout changed --out entries: %v", entries)
+		}
+		for name, want := range known {
+			data, readErr := os.ReadFile(filepath.Join(out, name))
+			if readErr != nil {
+				t.Fatalf("read %s: %v", name, readErr)
+			}
+			if string(data) != want {
+				t.Fatalf("%s = %q, want %q", name, data, want)
+			}
+		}
+	})
+}
+
+func TestCollectTimeoutDuringEachPhaseWritesFailure(t *testing.T) {
+	for _, phase := range []string{"statement", "decision"} {
+		t.Run(phase, func(t *testing.T) {
+			t.Setenv("GITHUB_SHA", "")
+			installTestGoWrapper(t)
+			t.Setenv(testGoWrapperFailEnv, phase)
+			root := fixtureModule(t)
+			writeTestFile(t, root, "lib.go", "package sample\n\nfunc Decide(flag bool) bool {\n\tif flag {\n\t\treturn true\n\t}\n\treturn false\n}\n")
+			writeTestFile(t, root, "lib_test.go", "package sample\n\nimport \"testing\"\n\nfunc TestDecide(t *testing.T) {\n\tif !Decide(true) || Decide(false) {\n\t\tt.Fatal(\"bad decision\")\n\t}\n}\n")
+			out := t.TempDir()
+			writeTestFile(t, out, "inventory.json", "stale pass\n")
+			writeTestFile(t, out, "report.json", "stale pass\n")
+			err := Collect(Options{Dir: root, Out: out})
+			if err == nil || !strings.Contains(err.Error(), "timed out") {
+				t.Fatalf("error = %v, want timeout failure", err)
+			}
+			for _, name := range []string{"inventory.json", "report.json"} {
+				if _, statErr := os.Stat(filepath.Join(out, name)); !os.IsNotExist(statErr) {
+					t.Fatalf("stale %s survived a timeout: %v", name, statErr)
+				}
+			}
+			data, readErr := os.ReadFile(filepath.Join(out, "failure.json"))
+			if readErr != nil {
+				t.Fatalf("read failure.json: %v", readErr)
+			}
+			var failure FailureFile
+			if err := json.Unmarshal(data, &failure); err != nil {
+				t.Fatalf("decode failure.json: %v", err)
+			}
+			if failure.Schema != FailureSchema {
+				t.Fatalf("failure schema = %q, want %q", failure.Schema, FailureSchema)
+			}
+			if !strings.Contains(failure.Error, "timed out") {
+				t.Fatalf("failure error = %q, want timeout message", failure.Error)
+			}
+			var wire map[string]string
+			if err := json.Unmarshal(data, &wire); err != nil {
+				t.Fatalf("decode failure wire schema: %v", err)
+			}
+			if len(wire) != 2 || wire["schema"] != FailureSchema {
+				t.Fatalf("failure schema shape = %v, want schema and error only", wire)
+			}
+		})
+	}
+}
+
+func TestCollectFailureRecordWriteFailureFailsClosed(t *testing.T) {
+	t.Setenv("GITHUB_SHA", "")
+	cases := []struct {
+		name       string
+		cleanupErr error
+		writeErr   error
+	}{
+		{name: "cleanup removes published inventory"},
+		{name: "cleanup fails", cleanupErr: errors.New("synthetic cleanup failure")},
+		{name: "write fails", writeErr: errors.New("synthetic write failure")},
+		{name: "both fail", cleanupErr: errors.New("synthetic cleanup failure"), writeErr: errors.New("synthetic write failure")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			removeBefore := removePassArtifactsOnFailure
+			writeBefore := writeFailureOnFailure
+			reportBefore := writeReportOnPublish
+			t.Cleanup(func() {
+				removePassArtifactsOnFailure = removeBefore
+				writeFailureOnFailure = writeBefore
+				writeReportOnPublish = reportBefore
+			})
+			removePassArtifactsOnFailure = removePassArtifacts
+			writeFailureOnFailure = WriteFailure
+			if tc.cleanupErr != nil {
+				removePassArtifactsOnFailure = func(string) error { return tc.cleanupErr }
+			}
+			if tc.writeErr != nil {
+				writeFailureOnFailure = func(string, error) error { return tc.writeErr }
+			}
+			root := fixtureModule(t)
+			writeTestFile(t, root, "lib.go", "package sample\n\nfunc Decide(flag bool) bool {\n\tif flag {\n\t\treturn true\n\t}\n\treturn false\n}\n")
+			writeTestFile(t, root, "lib_test.go", "package sample\n\nimport \"testing\"\n\nfunc TestDecide(t *testing.T) {\n\tif !Decide(true) || Decide(false) {\n\t\tt.Fatal(\"bad decision\")\n\t}\n}\n")
+			publishErr := errors.New("synthetic report publish failure")
+			var sawInventory bool
+			writeReportOnPublish = func(dir string, _ ReportFile) error {
+				if info, statErr := os.Stat(filepath.Join(dir, "inventory.json")); statErr == nil && !info.IsDir() {
+					sawInventory = true
+				}
+				return publishErr
+			}
+			out := t.TempDir()
+			err := Collect(Options{Dir: root, Out: out})
+			if err == nil {
+				t.Fatal("Collect reported success after a failure-record error")
+			}
+			if !sawInventory {
+				t.Fatal("inventory.json did not exist after collection began and before deferred cleanup")
+			}
+			if !strings.Contains(err.Error(), publishErr.Error()) {
+				t.Fatalf("combined error missing publish failure: %v", err)
+			}
+			if tc.cleanupErr != nil && !strings.Contains(err.Error(), tc.cleanupErr.Error()) {
+				t.Fatalf("combined error missing cleanup failure: %v", err)
+			}
+			if tc.writeErr != nil && !strings.Contains(err.Error(), tc.writeErr.Error()) {
+				t.Fatalf("combined error missing write failure: %v", err)
+			}
+			inventoryPath := filepath.Join(out, "inventory.json")
+			_, inventoryErr := os.Stat(inventoryPath)
+			if tc.cleanupErr == nil {
+				if !os.IsNotExist(inventoryErr) {
+					t.Fatalf("deferred cleanup left published inventory.json: %v", inventoryErr)
+				}
+				if _, reportErr := os.Stat(filepath.Join(out, "report.json")); !os.IsNotExist(reportErr) {
+					t.Fatalf("deferred cleanup left report.json: %v", reportErr)
+				}
+			} else if inventoryErr != nil {
+				t.Fatalf("failing cleanup removed published inventory.json: %v", inventoryErr)
+			}
+			failurePath := filepath.Join(out, "failure.json")
+			if tc.writeErr != nil {
+				if _, statErr := os.Stat(failurePath); !os.IsNotExist(statErr) {
+					t.Fatalf("failure.json exists after its write failed: %v", statErr)
+				}
+				return
+			}
+			data, readErr := os.ReadFile(failurePath)
+			if readErr != nil {
+				t.Fatalf("read failure.json: %v", readErr)
+			}
+			var failure FailureFile
+			if err := json.Unmarshal(data, &failure); err != nil {
+				t.Fatalf("decode failure.json: %v", err)
+			}
+			if failure.Schema != FailureSchema || failure.Error != publishErr.Error() {
+				t.Fatalf("failure record = %+v, want schema %q and error %q", failure, FailureSchema, publishErr.Error())
+			}
+		})
 	}
 }

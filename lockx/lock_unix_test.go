@@ -158,18 +158,58 @@ func TestLockxUnixMetadataTruncateFailureReleasesLock(t *testing.T) {
 	}
 }
 
+func stubLockClear(t *testing.T, fail error) func() {
+	t.Helper()
+	return stubSeam(t, &truncateLockFile, func(*os.File, int64) error { return fail })
+}
+
+func stubLockCloseHook(t *testing.T, hook func()) func() {
+	t.Helper()
+	original := closeLockFile
+	inHook := false
+	return stubSeam(t, &closeLockFile, func(file *os.File) error {
+		if inHook {
+			return original(file)
+		}
+		inHook = true
+		defer func() { inHook = false }()
+		hook()
+		return original(file)
+	})
+}
+
+func stubLockClose(t *testing.T, fail error, calls *int) func() {
+	t.Helper()
+	original := closeLockFile
+	return stubSeam(t, &closeLockFile, func(file *os.File) error {
+		if calls != nil {
+			*calls = *calls + 1
+		}
+		if fail != nil {
+			return fail
+		}
+		return original(file)
+	})
+}
+
 func rawHoldTestFile(path string, metadata []byte) (io.Closer, error) {
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
+	flags := os.O_RDWR | os.O_CREATE
+	if len(metadata) > 0 {
+		flags |= os.O_TRUNC
+	}
+	file, err := os.OpenFile(path, flags, 0600)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := file.WriteAt(metadata, 0); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	if err := file.Truncate(int64(len(metadata))); err != nil {
-		_ = file.Close()
-		return nil, err
+	if len(metadata) > 0 {
+		if _, err := file.WriteAt(metadata, 0); err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+		if err := file.Truncate(int64(len(metadata))); err != nil {
+			_ = file.Close()
+			return nil, err
+		}
 	}
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = file.Close()

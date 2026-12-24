@@ -11,13 +11,36 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
+
+// DefaultTimeout is Go's default per-test-binary test timeout.
+const DefaultTimeout = 10 * time.Minute
 
 // Options configures one collection. Dir defaults to the current directory and
 // must be the module root. Out must name the report directory.
 type Options struct {
-	Dir string
-	Out string
+	Dir     string
+	Out     string
+	Timeout time.Duration
+}
+
+// Failure-path hooks are package variables so tests can inject cleanup and
+// failure-record write errors without changing production behavior.
+var (
+	removePassArtifactsOnFailure = removePassArtifacts
+	writeFailureOnFailure        = WriteFailure
+	writeReportOnPublish         = WriteReport
+)
+
+func resolveTimeout(timeout time.Duration) (time.Duration, error) {
+	if timeout < 0 {
+		return 0, fmt.Errorf("covergate: timeout must not be negative: %s", timeout)
+	}
+	if timeout == 0 {
+		return DefaultTimeout, nil
+	}
+	return timeout, nil
 }
 
 // Collect measures the fixed inventory for one Go module and writes
@@ -30,14 +53,19 @@ type Options struct {
 // required; rounded percentages are never used. On any failure, prior passing
 // artifacts are removed and failure.json is written before the error returns.
 func Collect(opts Options) (err error) {
+	timeout, err := resolveTimeout(opts.Timeout)
+	if err != nil {
+		return err
+	}
 	out, err := prepareOutput(opts.Out)
 	if err != nil {
 		return err
 	}
 	defer func() {
 		if err != nil {
-			_ = removePassArtifacts(out)
-			_ = WriteFailure(out, err)
+			cleanupErr := removePassArtifactsOnFailure(out)
+			writeErr := writeFailureOnFailure(out, err)
+			err = errors.Join(err, cleanupErr, writeErr)
 		}
 	}()
 
@@ -59,13 +87,13 @@ func Collect(opts Options) (err error) {
 		Build:     frozenBuildEnvironment(),
 	}
 
-	return collectInto(out, set, provenance)
+	return collectInto(out, set, provenance, timeout)
 }
 
 // collectInto runs both measurements and publishes the pair. It owns the
 // temporary work directory, so every exit removes it before Collect's failure
 // cleanup records the error.
-func collectInto(out string, set SourceSet, provenance Provenance) error {
+func collectInto(out string, set SourceSet, provenance Provenance, timeout time.Duration) error {
 	work, err := os.MkdirTemp("", "covergate-collect-*")
 	if err != nil {
 		return fmt.Errorf("covergate: create work directory: %w", err)
@@ -81,8 +109,8 @@ func collectInto(out string, set SourceSet, provenance Provenance) error {
 		return err
 	}
 
-	statements, statementHits, statementRun, statementErr := collectStatements(set, work)
-	decisionHits, decisionRun, decisionErr := collectDecisions(set, instrumented, work)
+	statements, statementHits, statementRun, statementErr := collectStatements(set, work, timeout)
+	decisionHits, decisionRun, decisionErr := collectDecisions(set, instrumented, work, timeout)
 	var measurements []error
 	if statementErr != nil {
 		measurements = append(measurements, statementErr)
@@ -148,7 +176,7 @@ func writeArtifacts(out string, inventory InventoryFile, report ReportFile) erro
 		return err
 	}
 	report.InventorySHA256 = digest
-	if err := WriteReport(out, report); err != nil {
+	if err := writeReportOnPublish(out, report); err != nil {
 		return err
 	}
 	if err := ValidatePair(inventory, report); err != nil {
@@ -333,7 +361,7 @@ func validCoverImportPath(importPath string) bool {
 	return true
 }
 
-func collectStatements(set SourceSet, work string) ([]Statement, map[string]uint64, TestExecution, error) {
+func collectStatements(set SourceSet, work string, timeout time.Duration) ([]Statement, map[string]uint64, TestExecution, error) {
 
 	profile := filepath.Join(work, "statements.cover")
 	goTmp := filepath.Join(work, "gotmp-statement")
@@ -349,6 +377,7 @@ func collectStatements(set SourceSet, work string) ([]Statement, map[string]uint
 	env = setEnvironment(env, "GOTMPDIR", goTmp)
 	args := []string{
 		"test", "-json", "-count=1", "-work",
+		"-timeout=" + timeout.String(),
 		"-covermode=atomic", "-coverpkg=" + coverPkg,
 		"-coverprofile=" + profile,
 		"./...",
@@ -527,7 +556,7 @@ func directoryEmpty(dir string) (bool, error) {
 	return len(entries) == 0, nil
 }
 
-func collectDecisions(set SourceSet, instrumented *Instrumented, work string) (map[string]uint64, TestExecution, error) {
+func collectDecisions(set SourceSet, instrumented *Instrumented, work string, timeout time.Duration) (map[string]uint64, TestExecution, error) {
 	hitsDir := filepath.Join(work, "hits")
 	if err := os.MkdirAll(hitsDir, 0o755); err != nil {
 		return nil, TestExecution{}, fmt.Errorf("covergate: create hit directory: %w", err)
@@ -546,6 +575,7 @@ func collectDecisions(set SourceSet, instrumented *Instrumented, work string) (m
 	env = setEnvironment(env, "GOTMPDIR", goTmp)
 	args := []string{
 		"test", "-json", "-count=1",
+		"-timeout=" + timeout.String(),
 		"-overlay=" + instrumented.OverlayPath,
 		"./...",
 	}

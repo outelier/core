@@ -143,12 +143,28 @@ these fields are diagnostic only and never authorize access or ownership
 decisions. The empty path, a directory, a nonregular target, and a
 final-component symlink are rejected. The final symlink is never followed.
 
-Closing the returned closer releases the kernel lease but does not unlink the
-lock path; the regular lock-file inode remains. If the process dies, the kernel
-releases its held descriptor. Use a stable path in a tool-owned directory. A
-lease is on the opened file, not its name, so cooperating processes must not
-unlink or replace the file. Products use `lockx` for their own transactions;
-Git's `index.lock` remains owned by Git.
+Closing the returned closer clears the owner metadata to an exact empty
+metadata region (zero bytes) while the lease is still held, then releases the
+descriptor. Writing new metadata clears prior bytes before writing the new
+record. `Close` releases the kernel lease but does not unlink the lock path;
+the regular lock-file inode remains. `Close` always attempts descriptor release
+even when clearing fails: it returns the clearing error when closing succeeds,
+returns both errors joined when both clearing and closing fail, and does not
+promise descriptor release when closing itself fails. A failed `Close` does not
+promise that metadata is empty.
+
+Metadata is diagnostic only and never authorizes access or ownership decisions;
+a valid record is not proof that the recorded process still holds the lease.
+If the process dies or an I/O failure occurs, the kernel releases the held
+descriptor, but old metadata bytes may remain and may not identify the current
+holder, including between a new holder's acquisition and its metadata clear or
+write. A metadata-write failure releases the lease and returns an error. Strict
+no-stale reporting after an abrupt crash is not guaranteed by the single-file
+advisory lock; if required, a spec-approved generation/epoch protocol is needed
+instead of undocumented sidecar files. Use a stable path in a tool-owned
+directory. A lease is on the opened file, not its name, so cooperating
+processes must not unlink or replace the file. Products use `lockx` for their
+own transactions; Git's `index.lock` remains owned by Git.
 
 ## Outflow path-limited handoff
 

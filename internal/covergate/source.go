@@ -530,7 +530,7 @@ const (
 	frozenCGOEnabled      = "0"
 	frozenCGOProbeEnabled = "1"
 	frozenGOENV           = "off"
-	frozenGOToolchain     = "auto"
+	frozenGOToolchain     = "local"
 )
 
 type modulePolicy struct {

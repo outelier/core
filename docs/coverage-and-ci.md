@@ -33,6 +33,24 @@ or an unobserved edge fails the gate.
 go run ./cmd/covergate collect --out coverage
 ```
 
+Pass `--timeout <duration>` to change the per-test-binary timeout:
+
+```sh
+go run ./cmd/covergate collect --out coverage --timeout 20m
+```
+
+The timeout defaults to `10m` (Go's default `-timeout`), both when the flag is
+omitted and when the Go API sets `Options.Timeout` to zero. It is applied to
+both the statement and decision `go test` invocations, so it bounds each test
+binary rather than the overall coverage job. The CLI accepts any positive Go
+duration such as `20m`, `1h`, or `90s`; a missing, malformed, zero, or negative
+`--timeout` is a usage error that exits `2` without creating, removing, or
+replacing artifacts, even when `--out` is absent or already populated. A
+negative `Options.Timeout` in the Go API returns an error before output
+preparation touches `--out`. `just coverage` keeps the `10m` default; pass an
+explicit `--timeout` in a consumer coverage recipe when a different value is
+needed.
+
 The collector writes two files:
 
 | File | Meaning |
@@ -42,7 +60,10 @@ The collector writes two files:
 
 A successful run also self-checks the pair before returning. On failure, the
 collector removes stale passing files and writes `coverage/failure.json`, so a
-previous green artifact cannot be mistaken for the current run.
+previous green artifact cannot be mistaken for the current run. If removing
+stale passing files or writing `failure.json` fails, the collector reports both
+the collection failure and the cleanup or write failure, exits nonzero, and
+fails closed.
 
 `just check` runs `lint` and `coverage` in order; the coverage recipe runs the
 full instrumented suite. `just test` remains the separate uninstrumented pass.
@@ -61,9 +82,25 @@ keeps the denominator identical on hosts and CI runners that have different C
 toolchains.
 
 The collector also freezes `GOFLAGS`, `GOWORK`, `GO111MODULE`, `GOOS`,
-`GOARCH`, toolchain/experiment overrides, and the coverage hit variables before
-selecting sources, so inherited environment settings cannot silently change the
-reported set.
+`GOARCH`, `GOTOOLCHAIN=local`, experiment/debug overrides, and the coverage hit
+variables before selecting sources, so inherited environment settings cannot
+silently change the reported set or select a different Go toolchain.
+
+Verification and the collector's frozen measurement environment use the same
+toolchain setting: `GOTOOLCHAIN=local`. The frozen environment constrains only
+subprocesses launched by the collector; it does not constrain the outer `go
+run` or `go test` invocation. Every outer Go verification command—including
+focused tests, package and full suites, coverage collection, local release
+checks, native CI, the merge runner, and independent preflight—must run with
+`GOTOOLCHAIN=local` after confirming that the same Go binary reports
+`go1.27.5` via `go env GOVERSION`, for example:
+
+```sh
+env GOTOOLCHAIN=local go env GOVERSION
+```
+
+`GOENV_VERSION` or another version-manager variable is not proof of the
+effective toolchain.
 
 ## Six-platform CI
 
@@ -88,7 +125,10 @@ failure instead of silently skipping the gate. Its guard fails closed unless
 pairs are present. It checks out the consumer repository at `${{ github.sha }}`,
 downloads the six artifacts under `${{ runner.temp }}/coverage-reports` outside
 the clean checkout, and verifies the fixed inventory and every report with the
-checked-in gate. There is no `continue-on-error`.
+checked-in gate. Every matrix job and the merge job set `GOTOOLCHAIN=local` for
+the outer Go invocation and assert, after `setup-go` and before running
+`just check` or the merge, that `go env GOVERSION` equals `go1.27.5`. There is
+no `continue-on-error`.
 
 ## Merge contract
 
@@ -129,7 +169,7 @@ jobs:
     uses: outelier/core/.github/workflows/reusable-go-ci.yml@v0
     with:
       go-version: "1.27.5"
-      core-ref: v0.1.0
+      core-ref: v0.1.1
 ```
 
 `go-version` must be an exact Go toolchain version and `core-ref` must be a
@@ -148,8 +188,11 @@ step-level workflow call is rejected.
 The reusable workflow declares exactly those two string inputs and no secrets.
 It checks out `${{ github.repository }}` at `${{ github.sha }}`, never the core
 repository or core source. It passes inputs through environment variables,
-validates the version and tag before use, and runs `just check` literally on
-each runner with `CORE_COVERGATE_REF` set to the validated `core-ref`.
+validates the version and tag before use in each job, and runs `just check`
+literally on each runner with `CORE_COVERGATE_REF` set to the validated
+`core-ref`. Each collection and merge job sets `GOTOOLCHAIN=local` for the
+outer Go invocation and asserts that `go env GOVERSION` equals the
+`go`-prefixed validated `go-version` input before invoking Go.
 
 The resolved reusable workflow commit cannot be read with
 `github.workflow_sha` inside the called workflow: in a callee that value
@@ -182,7 +225,7 @@ The consumer's `just check` must run its own coverage collection with a
 portable `just` variable that defaults the reference when CI does not set it:
 
 ```just
-core_ref := env_var_or_default("CORE_COVERGATE_REF", "v0.1.0")
+core_ref := env("CORE_COVERGATE_REF", "v0.1.1")
 
 coverage:
     go run "github.com/outelier/core/cmd/covergate@{{core_ref}}" collect --out coverage
@@ -190,8 +233,10 @@ coverage:
 check: lint coverage
 ```
 
-After all six jobs pass, the reusable workflow merge runs the same pinned
-module tag with its validated environment:
+After all six jobs pass, the reusable workflow merge independently validates
+`go-version` and `core-ref` before use, sets `GOTOOLCHAIN=local`, asserts the
+effective Go version, and runs the same caller-supplied pinned module tag with
+its validated environment:
 
 ```sh
 go run github.com/outelier/core/cmd/covergate@"$INPUT_CORE_REF" merge --reports "$COVERAGE_REPORTS"
@@ -226,18 +271,45 @@ for that commit, not a substitute for the matrix on any later revision.
 
 ### Reproduce locally
 
-Use an exact Go 1.27.5 toolchain:
+Use an exact Go 1.27.5 toolchain. Confirm that the same Go binary reports
+`go1.27.5` with `GOTOOLCHAIN=local`; `GOENV_VERSION` is not proof of the
+effective toolchain:
 
 ```sh
-go test ./... -count=1
-go vet ./...
-go run ./cmd/covergate collect --out coverage
-just check
+env GOTOOLCHAIN=local go env GOVERSION
 ```
 
-`just coverage` writes `coverage/inventory.json` and `coverage/report.json` on
-success. A red run leaves `coverage/failure.json` after removing stale passing
-files; read that file for the exact missing statement or decision identity.
+Run every outer verification command with `GOTOOLCHAIN=local`:
+
+```sh
+env GOTOOLCHAIN=local go test ./... -count=1
+env GOTOOLCHAIN=local go vet ./...
+env GOTOOLCHAIN=local go run ./cmd/covergate collect --out coverage-local
+env GOTOOLCHAIN=local just check
+```
+
+Run each collection into an absent fresh output directory such as
+`coverage-local` so stale passing files cannot mask a failure. A successful
+collection writes `inventory.json` and `report.json`; a red run leaves
+`failure.json` in the output directory after removing stale passing files. Read
+that file for the exact missing statement or decision identity.
+
+`just check` runs `lint` and `coverage` in that order. Its `coverage` recipe
+runs `go run ./cmd/covergate collect --out coverage`, so `just check` writes the
+default `coverage/` directory and is safe only when `coverage/` is absent. Do
+not delete or move existing artifacts to make room. If `coverage/` already
+exists, use the documented equivalent steps with a fresh absent output
+directory:
+
+```sh
+env GOTOOLCHAIN=local just lint
+env GOTOOLCHAIN=local go run ./cmd/covergate collect --out coverage-local
+env GOTOOLCHAIN=local just audit
+```
+
+`just lint` runs `go vet ./...` and `golangci-lint`; `just audit` runs
+`go mod verify` and `govulncheck` and is separate from `just check` (only
+`just release-check` combines `check` and `audit`).
 
 For the public documentation site, CI runs frozen install and
 `pnpm exec nuxt generate` in the `documentation` repository, separately from

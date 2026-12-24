@@ -91,6 +91,49 @@ func TestManifestRoundTripIsStrict(t *testing.T) {
 	}
 }
 
+func TestReadManifestRejectsMissingRequiredKeys(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	manifestWithArtifact := func(artifact string) string {
+		return `{"schema_version":1,"version":"1","artifacts":[` + artifact + `]}`
+	}
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"missing schema_version", `{"version":"1","artifacts":[]}`},
+		{"missing version", `{"schema_version":1,"artifacts":[]}`},
+		{"missing artifacts", `{"schema_version":1,"version":"1"}`},
+		{"missing name", manifestWithArtifact(`{"path":"dist/x","format":"raw","sha256":"` + hash + `","os":null,"arch":null,"size":1}`)},
+		{"missing path", manifestWithArtifact(`{"name":"x","format":"raw","sha256":"` + hash + `","os":null,"arch":null,"size":1}`)},
+		{"missing format", manifestWithArtifact(`{"name":"x","path":"dist/x","sha256":"` + hash + `","os":null,"arch":null,"size":1}`)},
+		{"missing sha256", manifestWithArtifact(`{"name":"x","path":"dist/x","format":"raw","os":null,"arch":null,"size":1}`)},
+		{"missing os", manifestWithArtifact(`{"name":"x","path":"dist/x","format":"raw","sha256":"` + hash + `","arch":null,"size":1}`)},
+		{"missing arch", manifestWithArtifact(`{"name":"x","path":"dist/x","format":"raw","sha256":"` + hash + `","os":null,"size":1}`)},
+		{"missing size", manifestWithArtifact(`{"name":"x","path":"dist/x","format":"raw","sha256":"` + hash + `","os":null,"arch":null}`)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ReadManifest(strings.NewReader(tc.input)); err == nil {
+				t.Fatalf("accepted manifest with %s: %s", tc.name, tc.input)
+			}
+		})
+	}
+}
+
+func TestReadManifestAcceptsExplicitNullPlatformPair(t *testing.T) {
+	input := `{"schema_version":1,"version":"1","artifacts":[{"name":"x","path":"dist/x","format":"raw","sha256":"` + strings.Repeat("a", 64) + `","os":null,"arch":null,"size":1}]}`
+	manifest, err := ReadManifest(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Artifacts) != 1 {
+		t.Fatalf("artifact count = %d, want 1", len(manifest.Artifacts))
+	}
+	if manifest.Artifacts[0].OS != nil || manifest.Artifacts[0].Arch != nil {
+		t.Fatalf("explicit null platform pair decoded as os=%v arch=%v", manifest.Artifacts[0].OS, manifest.Artifacts[0].Arch)
+	}
+}
+
 func TestReadWriteAgreeOnEnumsAndPairing(t *testing.T) {
 	for _, format := range []string{"raw", "tar.gz", "zip"} {
 		manifest := Manifest{SchemaVersion: 1, Version: "1", Artifacts: []Artifact{{Name: "x", Path: "dist/x", Format: format, SHA256: strings.Repeat("a", 64)}}}

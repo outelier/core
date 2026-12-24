@@ -67,6 +67,18 @@ jobs:
         with:
           go-version: ${{ inputs.go-version }}
           cache: false
+      - name: Verify Go toolchain
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          EXPECTED_GO_VERSION: go${{ inputs.go-version }}
+        run: |
+          set -euo pipefail
+          got="$(go env GOVERSION)"
+          if [ "$got" != "$EXPECTED_GO_VERSION" ]; then
+            echo "effective Go version was $got, want $EXPECTED_GO_VERSION" >&2
+            exit 1
+          fi
       - name: Set up just
         uses: extractions/setup-just@v4
         with:
@@ -74,6 +86,7 @@ jobs:
       - name: Run quality gates
         env:
           CORE_COVERGATE_REF: ${{ inputs.core-ref }}
+          GOTOOLCHAIN: local
         run: just check
       - name: Upload coverage reports
         uses: actions/upload-artifact@v7
@@ -97,11 +110,38 @@ jobs:
         with:
           repository: ${{ github.repository }}
           ref: ${{ github.sha }}
+      - name: Validate inputs
+        shell: bash
+        env:
+          INPUT_GO_VERSION: ${{ inputs.go-version }}
+          INPUT_CORE_REF: ${{ inputs.core-ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_GO_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "go-version must be an exact Go toolchain version" >&2
+            exit 1
+          fi
+          if [[ ! "$INPUT_CORE_REF" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$ ]]; then
+            echo "core-ref must be an exact SemVer Go module tag" >&2
+            exit 1
+          fi
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
           go-version: ${{ inputs.go-version }}
           cache: false
+      - name: Verify Go toolchain
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          EXPECTED_GO_VERSION: go${{ inputs.go-version }}
+        run: |
+          set -euo pipefail
+          got="$(go env GOVERSION)"
+          if [ "$got" != "$EXPECTED_GO_VERSION" ]; then
+            echo "effective Go version was $got, want $EXPECTED_GO_VERSION" >&2
+            exit 1
+          fi
       - name: Download coverage reports
         uses: actions/download-artifact@v8
         with:
@@ -128,6 +168,7 @@ jobs:
         env:
           COVERAGE_REPORTS: ${{ runner.temp }}/coverage-reports
           INPUT_CORE_REF: ${{ inputs.core-ref }}
+          GOTOOLCHAIN: local
         run: |
           set -euo pipefail
           go run github.com/outelier/core/cmd/covergate@"${INPUT_CORE_REF}" merge --reports "$COVERAGE_REPORTS"

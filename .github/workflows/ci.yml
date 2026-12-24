@@ -45,11 +45,25 @@ jobs:
         with:
           go-version: "1.27.5"
           cache: false
+      - name: Verify Go toolchain
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          EXPECTED_GO_VERSION: go1.27.5
+        run: |
+          set -euo pipefail
+          got="$(go env GOVERSION)"
+          if [ "$got" != "$EXPECTED_GO_VERSION" ]; then
+            echo "effective Go version was $got, want $EXPECTED_GO_VERSION" >&2
+            exit 1
+          fi
       - name: Set up just
         uses: extractions/setup-just@v4
         with:
           just-version: "1.59.0"
       - name: Run quality gates
+        env:
+          GOTOOLCHAIN: local
         run: just check
       - name: Upload coverage reports
         uses: actions/upload-artifact@v7
@@ -78,6 +92,18 @@ jobs:
         with:
           go-version: "1.27.5"
           cache: false
+      - name: Verify Go toolchain
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          EXPECTED_GO_VERSION: go1.27.5
+        run: |
+          set -euo pipefail
+          got="$(go env GOVERSION)"
+          if [ "$got" != "$EXPECTED_GO_VERSION" ]; then
+            echo "effective Go version was $got, want $EXPECTED_GO_VERSION" >&2
+            exit 1
+          fi
       - name: Download coverage reports
         uses: actions/download-artifact@v8
         with:
@@ -103,6 +129,7 @@ jobs:
         shell: bash
         env:
           COVERAGE_REPORTS: ${{ runner.temp }}/coverage-reports
+          GOTOOLCHAIN: local
         run: |
           set -euo pipefail
           go run ./cmd/covergate merge --reports "$COVERAGE_REPORTS"

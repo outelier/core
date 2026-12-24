@@ -20,6 +20,7 @@ var (
 	readLockFileAt   = (*os.File).ReadAt
 	writeLockFileAt  = (*os.File).WriteAt
 	truncateLockFile = (*os.File).Truncate
+	closeLockFile    = (*os.File).Close
 )
 
 func (l *unixLock) size() (int64, error) {
@@ -87,5 +88,13 @@ func mapUnixLockError(err error) error {
 }
 
 func (l *unixLock) Close() error {
-	return l.file.Close()
+	clearErr := clearOwnerMetadata(l)
+	closeErr := closeLockFile(l.file)
+	if clearErr != nil && closeErr != nil {
+		return errors.Join(clearErr, closeErr)
+	}
+	if clearErr != nil {
+		return clearErr
+	}
+	return closeErr
 }

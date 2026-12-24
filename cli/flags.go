@@ -19,7 +19,22 @@ type parsed struct {
 }
 
 func parse(args []string, streams Streams) (parsed, error) {
-	p := parsed{inv: Invocation{Streams: streams}}
+	p, err := scanArgs(args)
+	p.inv.Streams = streams
+	return p, err
+}
+
+// CommandArgs scans global flags and returns only the leftover command tokens.
+func CommandArgs(args []string) ([]string, error) {
+	p, err := scanArgs(args)
+	if p.inv.Args == nil {
+		return []string{}, err
+	}
+	return p.inv.Args, err
+}
+
+func scanArgs(args []string) (parsed, error) {
+	var p parsed
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
@@ -67,7 +82,7 @@ func flagValue(args []string, i int, flag string) (string, int, error) {
 	a := args[i]
 	if strings.HasPrefix(a, flag+"=") {
 		value := strings.TrimPrefix(a, flag+"=")
-		if value == "" {
+		if value == "" || strings.HasPrefix(value, "-") {
 			return "", i, fmt.Errorf("%s requires a value", flag)
 		}
 		return value, i, nil
@@ -98,5 +113,9 @@ func resolveCWD(cwd string) (string, error) {
 }
 
 func printHelp(w io.Writer, app App) {
-	_, _ = fmt.Fprintf(w, "Usage: %s [global flags] <command> [args]\n\nGlobal flags: --config <path>, --cwd <dir>, --dry-run, --verbose, --quiet, --json, --no-color, --help, --version\n", app.Name())
+	usage := fmt.Sprintf("Usage: %s [global flags] <command> [args]", app.Name())
+	if policy, ok := app.(UsagePolicy); ok {
+		usage = policy.Usage()
+	}
+	_, _ = fmt.Fprintf(w, "%s\n\nGlobal flags: --config <path>, --cwd <dir>, --dry-run, --verbose, --quiet, --json, --no-color, --help, --version\n", usage)
 }

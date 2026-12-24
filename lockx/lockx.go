@@ -154,9 +154,16 @@ func generateOwnerMetadata(command string) ([]byte, error) {
 	return data, nil
 }
 
+func clearOwnerMetadata(handle lockIO) error {
+	return handle.truncate(0)
+}
+
 func writeOwnerMetadata(handle lockIO, command string) error {
 	data, err := generateOwnerMetadata(command)
 	if err != nil {
+		return err
+	}
+	if err := clearOwnerMetadata(handle); err != nil {
 		return err
 	}
 	if err := writeOwnerData(handle, data); err != nil {
