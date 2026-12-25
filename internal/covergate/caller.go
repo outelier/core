@@ -587,9 +587,6 @@ func validateCoverageJob(doc, jobs map[string]any, reusable bool) error {
 						return err
 					}
 				}
-				if err := requireStepEnv(step, "GOTOOLCHAIN", "local"); err != nil {
-					return err
-				}
 			}
 		}
 		name, _ := step["name"].(string)
@@ -990,9 +987,6 @@ func validateMergeJob(doc, mergeValue any, reusable bool) error {
 					return err
 				}
 			}
-			if err := requireStepEnv(step, "GOTOOLCHAIN", "local"); err != nil {
-				return err
-			}
 			if err := validateMergeCommand(run, reusable); err != nil {
 				return err
 			}
@@ -1083,9 +1077,6 @@ func validateVerifyGoStep(step map[string]any, run string, reusable bool) error 
 	expected := "go" + RequiredGoVersion
 	if reusable {
 		expected = "go${{ inputs.go-version }}"
-	}
-	if err := requireStepEnv(step, "GOTOOLCHAIN", "local"); err != nil {
-		return err
 	}
 	if err := requireStepEnv(step, "EXPECTED_GO_VERSION", expected); err != nil {
 		return err

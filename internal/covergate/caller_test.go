@@ -1480,7 +1480,7 @@ func TestCoverageDownloadAndActionPinRejections(t *testing.T) {
 func TestCoverageMergeOrderRejections(t *testing.T) {
 	reusable := readFixture(t, filepath.Join(".github", "workflows", "reusable-go-ci.yml"))
 	guard := "      - name: Require successful coverage matrix\n        shell: bash\n        env:\n          MATRIX_RESULT: ${{ needs.coverage.result }}\n          COVERAGE_REPORTS: ${{ runner.temp }}/coverage-reports\n        run: |\n          set -euo pipefail\n          if [ \"$MATRIX_RESULT\" != \"success\" ]; then\n            echo \"coverage matrix result was $MATRIX_RESULT\" >&2\n            exit 1\n          fi\n          for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64 windows-arm64; do\n            test -f \"$COVERAGE_REPORTS/coverage-$platform/inventory.json\"\n            test -f \"$COVERAGE_REPORTS/coverage-$platform/report.json\"\n          done\n"
-	merge := "      - name: Verify six-platform coverage\n        shell: bash\n        env:\n          COVERAGE_REPORTS: ${{ runner.temp }}/coverage-reports\n          INPUT_CORE_REF: ${{ inputs.core-ref }}\n          GOTOOLCHAIN: local\n        run: |\n          set -euo pipefail\n          go run github.com/outelier/core/cmd/covergate@\"${INPUT_CORE_REF}\" merge --reports \"$COVERAGE_REPORTS\"\n"
+	merge := "      - name: Verify six-platform coverage\n        shell: bash\n        env:\n          COVERAGE_REPORTS: ${{ runner.temp }}/coverage-reports\n          INPUT_CORE_REF: ${{ inputs.core-ref }}\n        run: |\n          set -euo pipefail\n          go run github.com/outelier/core/cmd/covergate@\"${INPUT_CORE_REF}\" merge --reports \"$COVERAGE_REPORTS\"\n"
 	workflowCoverageReject(t, ValidateReusableWorkflow, reusable, []workflowCoverageMutation{
 		{
 			name: "merge steps out of order",
@@ -1657,7 +1657,7 @@ func TestCoverageCoverageJobStructureRejections(t *testing.T) {
 		},
 		{
 			name: "reusable input validation before checkout",
-			jobs: workflowCoverageJobs("    runs-on: ${{ matrix.runner }}\n" + workflowCoverageMatrix + "    steps:\n      - name: Validate inputs\n        shell: bash\n        env:\n          INPUT_GO_VERSION: ${{ inputs.go-version }}\n          INPUT_CORE_REF: ${{ inputs.core-ref }}\n        run: |\n          set -euo pipefail\n          if [[ ! \"$INPUT_GO_VERSION\" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then\n            echo \"go-version must be an exact Go toolchain version\" >&2\n            exit 1\n          fi\n          if [[ ! \"$INPUT_CORE_REF\" =~ ^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$ ]]; then\n            echo \"core-ref must be an exact SemVer Go module tag\" >&2\n            exit 1\n          fi\n      - uses: actions/checkout@v7\n        with:\n          repository: ${{ github.repository }}\n          ref: ${{ github.sha }}\n      - uses: actions/setup-go@v7\n        with:\n          go-version: ${{ inputs.go-version }}\n          cache: false\n      - name: Verify Go toolchain\n        shell: bash\n        env:\n          GOTOOLCHAIN: local\n          EXPECTED_GO_VERSION: go${{ inputs.go-version }}\n        run: |\n          set -euo pipefail\n          got=\"$(go env GOVERSION)\"\n          if [ \"$got\" != \"$EXPECTED_GO_VERSION\" ]; then\n            echo \"effective Go version was $got, want $EXPECTED_GO_VERSION\" >&2\n            exit 1\n          fi\n      - uses: extractions/setup-just@v4\n        with:\n          just-version: \"1.59.0\"\n      - env:\n          CORE_COVERGATE_REF: ${{ inputs.core-ref }}\n          GOTOOLCHAIN: local\n        run: just check\n      - uses: actions/upload-artifact@v7\n        with:\n          name: coverage-${{ matrix.goos }}-${{ matrix.goarch }}\n          path: |\n            coverage/inventory.json\n            coverage/report.json\n          if-no-files-found: error\n"),
+			jobs: workflowCoverageJobs("    runs-on: ${{ matrix.runner }}\n" + workflowCoverageMatrix + "    steps:\n      - name: Validate inputs\n        shell: bash\n        env:\n          INPUT_GO_VERSION: ${{ inputs.go-version }}\n          INPUT_CORE_REF: ${{ inputs.core-ref }}\n        run: |\n          set -euo pipefail\n          if [[ ! \"$INPUT_GO_VERSION\" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then\n            echo \"go-version must be an exact Go toolchain version\" >&2\n            exit 1\n          fi\n          if [[ ! \"$INPUT_CORE_REF\" =~ ^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$ ]]; then\n            echo \"core-ref must be an exact SemVer Go module tag\" >&2\n            exit 1\n          fi\n      - uses: actions/checkout@v7\n        with:\n          repository: ${{ github.repository }}\n          ref: ${{ github.sha }}\n      - uses: actions/setup-go@v7\n        with:\n          go-version: ${{ inputs.go-version }}\n          cache: false\n      - name: Verify Go toolchain\n        shell: bash\n        env:\n          EXPECTED_GO_VERSION: go${{ inputs.go-version }}\n        run: |\n          set -euo pipefail\n          got=\"$(go env GOVERSION)\"\n          if [ \"$got\" != \"$EXPECTED_GO_VERSION\" ]; then\n            echo \"effective Go version was $got, want $EXPECTED_GO_VERSION\" >&2\n            exit 1\n          fi\n      - uses: extractions/setup-just@v4\n        with:\n          just-version: \"1.59.0\"\n      - env:\n          CORE_COVERGATE_REF: ${{ inputs.core-ref }}\n        run: just check\n      - uses: actions/upload-artifact@v7\n        with:\n          name: coverage-${{ matrix.goos }}-${{ matrix.goarch }}\n          path: |\n            coverage/inventory.json\n            coverage/report.json\n          if-no-files-found: error\n"),
 			want: "input validation must run after checkout and before setup-go",
 		},
 	})
@@ -2057,7 +2057,7 @@ func TestCoverageCoverageJobRejections(t *testing.T) {
 	workflowCoverageReject(t, ValidateSelfWorkflow, self, []workflowCoverageMutation{
 		{
 			name: "duplicate just check",
-			jobs: workflowCoverageCoverage("    runs-on: ${{ matrix.runner }}\n" + workflowCoverageMatrix + "    steps:\n      - env:\n          GOTOOLCHAIN: local\n        run: just check\n      - env:\n          GOTOOLCHAIN: local\n        run: just check\n"),
+			jobs: workflowCoverageCoverage("    runs-on: ${{ matrix.runner }}\n" + workflowCoverageMatrix + "    steps:\n      - run: just check\n      - run: just check\n"),
 			want: "more than one just check",
 		},
 		{
@@ -2119,7 +2119,6 @@ func TestCoverageToolchainAndMergeValidationContract(t *testing.T) {
 		selfVerifyStep = `      - name: Verify Go toolchain
         shell: bash
         env:
-          GOTOOLCHAIN: local
           EXPECTED_GO_VERSION: go1.27.5
         run: |
           set -euo pipefail
@@ -2132,7 +2131,6 @@ func TestCoverageToolchainAndMergeValidationContract(t *testing.T) {
 		reusableVerifyStep = `      - name: Verify Go toolchain
         shell: bash
         env:
-          GOTOOLCHAIN: local
           EXPECTED_GO_VERSION: go${{ inputs.go-version }}
         run: |
           set -euo pipefail
@@ -2176,8 +2174,6 @@ func TestCoverageToolchainAndMergeValidationContract(t *testing.T) {
           just-version: "1.59.0"
 `
 		selfQuality = `      - name: Run quality gates
-        env:
-          GOTOOLCHAIN: local
         run: just check
 `
 		selfUpload = `      - name: Upload coverage reports
@@ -2279,9 +2275,6 @@ func TestCoverageToolchainAndMergeValidationContract(t *testing.T) {
 					t.Fatalf("%s verify shell = %q", jobName, shell)
 				}
 				env := testMap(t, verify["env"], "verify env")
-				if got := testString(t, env["GOTOOLCHAIN"], "verify GOTOOLCHAIN"); got != "local" {
-					t.Fatalf("%s verify GOTOOLCHAIN = %q", jobName, got)
-				}
 				if got := testString(t, env["EXPECTED_GO_VERSION"], "verify EXPECTED_GO_VERSION"); got != workflow.expected {
 					t.Fatalf("%s verify EXPECTED_GO_VERSION = %q, want %q", jobName, got, workflow.expected)
 				}
@@ -2304,11 +2297,8 @@ func TestCoverageToolchainAndMergeValidationContract(t *testing.T) {
 				if gate == nil {
 					t.Fatalf("%s is missing step %q", jobName, gateName)
 				}
-				gateEnv := testMap(t, gate["env"], gateName+" env")
-				if got := testString(t, gateEnv["GOTOOLCHAIN"], gateName+" GOTOOLCHAIN"); got != "local" {
-					t.Fatalf("%s %s GOTOOLCHAIN = %q", jobName, gateName, got)
-				}
 				if workflow.reusable {
+					gateEnv := testMap(t, gate["env"], gateName+" env")
 					envName := "CORE_COVERGATE_REF"
 					if jobName == CoverageMergeJobID {
 						envName = "INPUT_CORE_REF"
@@ -2361,26 +2351,21 @@ func TestCoverageToolchainAndMergeValidationContract(t *testing.T) {
 		},
 		{
 			name: "self verify missing shell",
-			old:  "        shell: bash\n        env:\n          GOTOOLCHAIN: local\n          EXPECTED_GO_VERSION: go1.27.5",
-			new:  "        env:\n          GOTOOLCHAIN: local\n          EXPECTED_GO_VERSION: go1.27.5",
+			old:  "        shell: bash\n        env:\n          EXPECTED_GO_VERSION: go1.27.5",
+			new:  "        env:\n          EXPECTED_GO_VERSION: go1.27.5",
 			want: "shell",
 		},
 		{
 			name: "self verify missing run",
 			old:  selfVerifyStep,
-			new:  "      - name: Verify Go toolchain\n        shell: bash\n        env:\n          GOTOOLCHAIN: local\n          EXPECTED_GO_VERSION: go1.27.5\n",
+			new:  "      - name: Verify Go toolchain\n        shell: bash\n        env:\n          EXPECTED_GO_VERSION: go1.27.5\n",
 			want: "must run a script",
 		},
-		{
-			name: "self verify GOTOOLCHAIN mismatch",
-			old:  selfVerifyStep,
-			new:  strings.Replace(selfVerifyStep, "GOTOOLCHAIN: local", "GOTOOLCHAIN: auto", 1),
-			want: "GOTOOLCHAIN",
-		},
+
 		{
 			name: "self verify expected version missing",
-			old:  "          EXPECTED_GO_VERSION: go1.27.5\n",
-			new:  "",
+			old:  "          EXPECTED_GO_VERSION: go1.27.5",
+			new:  "          OTHER: value",
 			want: "EXPECTED_GO_VERSION",
 		},
 		{
@@ -2443,18 +2428,6 @@ func TestCoverageToolchainAndMergeValidationContract(t *testing.T) {
 			old:  selfDownload + selfGuard,
 			new:  selfGuard + selfDownload,
 			want: "coverage-merge steps are out of order",
-		},
-		{
-			name: "self quality gate missing GOTOOLCHAIN",
-			old:  "      - name: Run quality gates\n        env:\n          GOTOOLCHAIN: local",
-			new:  "      - name: Run quality gates\n        env:\n          OTHER: value",
-			want: "GOTOOLCHAIN",
-		},
-		{
-			name: "self merge step missing GOTOOLCHAIN",
-			old:  "        env:\n          COVERAGE_REPORTS: ${{ runner.temp }}/coverage-reports\n          GOTOOLCHAIN: local",
-			new:  "        env:\n          COVERAGE_REPORTS: ${{ runner.temp }}/coverage-reports",
-			want: "GOTOOLCHAIN",
 		},
 	})
 
@@ -2604,7 +2577,7 @@ func TestCoverageToolchainAndMergeValidationContract(t *testing.T) {
 		{
 			name:       "reusable merge verify missing run",
 			old:        reusableVerifyStep,
-			new:        "      - name: Verify Go toolchain\n        shell: bash\n        env:\n          GOTOOLCHAIN: local\n          EXPECTED_GO_VERSION: go${{ inputs.go-version }}\n",
+			new:        "      - name: Verify Go toolchain\n        shell: bash\n        env:\n          EXPECTED_GO_VERSION: go${{ inputs.go-version }}\n",
 			want:       "must run a script",
 			occurrence: 2,
 		},
@@ -2636,6 +2609,7 @@ func TestCoverageToolchainAndMergeValidationContract(t *testing.T) {
 			want: "coverage-merge steps are out of order",
 		},
 	})
+
 }
 
 func TestCoverageCallerContractRejections(t *testing.T) {

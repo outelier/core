@@ -70,7 +70,6 @@ jobs:
       - name: Verify Go toolchain
         shell: bash
         env:
-          GOTOOLCHAIN: local
           EXPECTED_GO_VERSION: go${{ inputs.go-version }}
         run: |
           set -euo pipefail
@@ -86,7 +85,6 @@ jobs:
       - name: Run quality gates
         env:
           CORE_COVERGATE_REF: ${{ inputs.core-ref }}
-          GOTOOLCHAIN: local
         run: just check
       - name: Upload coverage reports
         uses: actions/upload-artifact@v7
@@ -133,7 +131,6 @@ jobs:
       - name: Verify Go toolchain
         shell: bash
         env:
-          GOTOOLCHAIN: local
           EXPECTED_GO_VERSION: go${{ inputs.go-version }}
         run: |
           set -euo pipefail
@@ -168,7 +165,6 @@ jobs:
         env:
           COVERAGE_REPORTS: ${{ runner.temp }}/coverage-reports
           INPUT_CORE_REF: ${{ inputs.core-ref }}
-          GOTOOLCHAIN: local
         run: |
           set -euo pipefail
           go run github.com/outelier/core/cmd/covergate@"${INPUT_CORE_REF}" merge --reports "$COVERAGE_REPORTS"

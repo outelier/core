@@ -82,10 +82,10 @@ keeps the denominator identical on hosts and CI runners that have different C
 toolchains.
 
 The collector also freezes `GOFLAGS`, `GOWORK`, `GO111MODULE`, `GOOS`,
-`GOARCH`, `GOTOOLCHAIN=local`, experiment/debug overrides, and the coverage hit
-variables before selecting sources, so inherited environment settings cannot
-silently change the reported set or select a different Go toolchain. It drops
-inherited `PWD` as well. On Unix, `PWD` may spell the working directory through
+`GOARCH`, experiment/debug overrides, and the coverage hit variables before
+selecting sources, so inherited environment settings cannot silently change
+the reported set. It drops inherited `PWD` as well. On Unix, `PWD` may spell
+the working directory through
 a symlink; honoring it would make Go name overlay sources by that alias while
 the collector canonicalizes the overlay keys. Each Go subprocess therefore
 derives its physical working directory from its configured command directory,
@@ -128,8 +128,7 @@ failure instead of silently skipping the gate. Its guard fails closed unless
 pairs are present. It checks out the consumer repository at `${{ github.sha }}`,
 downloads the six artifacts under `${{ runner.temp }}/coverage-reports` outside
 the clean checkout, and verifies the fixed inventory and every report with the
-checked-in gate. The checked-in CI workflow sets `GOTOOLCHAIN=local` on its Go
-steps, and every matrix job and the merge job assert, after `setup-go` and
+checked-in gate. Every matrix job and the merge job assert, after `setup-go` and
 before running `just check` or the merge, that `go env GOVERSION` equals
 `go1.27.5`. There is no `continue-on-error`.
 
@@ -193,14 +192,13 @@ no secrets. It checks out `${{ github.repository }}` at `${{ github.sha }}`,
 never the core repository or core source. It passes inputs through environment
 variables, validates the version and tag before use in its coverage and merge
 jobs, and runs `just check` literally on each runner with
-`CORE_COVERGATE_REF` set to the validated `core-ref`. It enforces the same
-local-toolchain setting on its Go steps, and its collection and merge jobs
-assert that `go env GOVERSION` equals the `go`-prefixed validated `go-version`
-input before invoking Go. The existing published `@v0` ref has neither those
-version assertions nor the local-toolchain setting, and it does not validate
-both inputs in its merge job, although its merge command uses the
-caller-supplied `core-ref` and its coverage matrix validates the inputs; do not
-assume `@v0` contains candidate workflow improvements.
+`CORE_COVERGATE_REF` set to the validated `core-ref`. Its collection and merge
+jobs assert that `go env GOVERSION` equals the `go`-prefixed validated
+`go-version` input before invoking Go. The existing published `@v0` ref has
+neither those version assertions nor the merge-job validation of both inputs,
+although its merge command uses the caller-supplied `core-ref` and its coverage
+matrix validates the inputs; do not assume `@v0` contains candidate workflow
+improvements.
 
 The resolved reusable workflow commit cannot be read with
 `github.workflow_sha` inside the called workflow: in a callee that value

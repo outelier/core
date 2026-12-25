@@ -116,12 +116,9 @@ The output must be `go1.27.5`. Every outer Go verification command—including
 focused and fail-first tests, package and full suites, lint/format checks,
 coverage collection, `just release-check`, native CI, the merge runner,
 independent preflight, and post-tag resolution—must use that same Go `1.27.5`
-binary. The checked-in collector freezes `GOTOOLCHAIN=local` and its other
-environment settings for the subprocesses it launches; that frozen environment
-does not constrain the outer `go run` or `go test` invocation, so the local
-shell examples in this procedure omit the explicit `GOTOOLCHAIN=local` prefix.
-The checked-in Core CI workflows set `GOTOOLCHAIN=local` on their Go
-verification steps, and the workflow validator requires that setting.
+binary. The checked-in collector freezes its environment for the subprocesses
+it launches; that frozen environment does not constrain the outer `go run` or
+`go test` invocation.
 
 Verify the default `coverage/` path is absent before choosing the local gate.
 Never delete or move existing coverage artifacts to make room, never run
@@ -503,7 +500,7 @@ Record:
 
 Keep the historical evidence for `v0.1.0` and `v0.1.1` separate from the `v0.1.2`
 evidence. Record the optional policy contract (`UsagePolicy`, `JSONStreamPolicy`,
-`JSONErrorPolicy`), the collector's frozen `GOTOOLCHAIN=local` contract, the
+`JSONErrorPolicy`), the collector's frozen subprocess environment contract, the
 configurable covergate timeout contract (`DefaultTimeout`, `Options.Timeout`,
 `--timeout`), and the linked public documentation change. After publication and
 independent verification, update Core maintainer release evidence and any

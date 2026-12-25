@@ -48,7 +48,6 @@ jobs:
       - name: Verify Go toolchain
         shell: bash
         env:
-          GOTOOLCHAIN: local
           EXPECTED_GO_VERSION: go1.27.5
         run: |
           set -euo pipefail
@@ -62,8 +61,6 @@ jobs:
         with:
           just-version: "1.59.0"
       - name: Run quality gates
-        env:
-          GOTOOLCHAIN: local
         run: just check
       - name: Upload coverage reports
         uses: actions/upload-artifact@v7
@@ -95,7 +92,6 @@ jobs:
       - name: Verify Go toolchain
         shell: bash
         env:
-          GOTOOLCHAIN: local
           EXPECTED_GO_VERSION: go1.27.5
         run: |
           set -euo pipefail
@@ -129,7 +125,6 @@ jobs:
         shell: bash
         env:
           COVERAGE_REPORTS: ${{ runner.temp }}/coverage-reports
-          GOTOOLCHAIN: local
         run: |
           set -euo pipefail
           go run ./cmd/covergate merge --reports "$COVERAGE_REPORTS"
