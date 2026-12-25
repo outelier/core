@@ -92,8 +92,9 @@ derives its physical working directory from its configured command directory,
 so decision hits are recorded for the expected identities on every platform.
 
 The frozen environment constrains only subprocesses launched by the collector;
-it does not constrain the outer `go run` or `go test` invocation. Every outer
-Go verification command—including focused tests, package and full suites,
+it does not constrain the outer `go run` or `go test` invocation. Collector
+subprocesses use the installed Go toolchain and never download another. Every
+outer Go verification command—including focused tests, package and full suites,
 coverage collection, local release checks, native CI, the merge runner, and
 independent preflight—must confirm that the same Go binary reports `go1.27.5`
 via `go env GOVERSION`, for example:

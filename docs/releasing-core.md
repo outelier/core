@@ -58,8 +58,8 @@ the blocker instead of tagging.
 ## Prepare and record the clean candidate
 
 Run these git, Go, and `just` examples from the `core/` checkout root unless a
-section explicitly says to run them in an existing independent consumer module
-outside the Core checkout.
+section explicitly says to run them in an independent consumer module or
+Core-owned verification fixture outside the Core checkout.
 
 Confirm that the required `v0.1.2` code and documentation changes are complete,
 reviewed, and authorized. Confirm that the canonical remote is the approved
@@ -275,13 +275,48 @@ recorded SHA.
 
 ## Independent preflight before tagging
 
-Use an existing independent consumer checkout or module outside the Core
-checkout; do not copy the Core repository and do not create a temporary
-workspace. Confirm the same Go binary reports `go1.27.5` with
-`go env GOVERSION`. Fetch Core by the candidate commit SHA, verify its
-dependencies, build against its exported packages, and validate the caller
-fixture. This checks candidate usability without creating a tag. Record the
-resolved pseudo-version and the candidate SHA as provenance.
+Use an existing independent consumer or a fresh disposable Core-owned module or
+fixture outside the Core checkout; never copy Core, and never remove or overwrite
+user artifacts or existing work. A Go alternate-modfile or test fixture is
+acceptable when independent. Confirm `go env GOVERSION` reports `go1.27.5`.
+For a fresh module, from an absent directory outside Core:
+
+```bash
+test ! -e "<new-preflight-dir>" || exit 1
+mkdir "<new-preflight-dir>" || exit 1
+cd "<new-preflight-dir>" || exit 1
+GOWORK_VALUE="$(go env GOWORK)" || exit 1
+case "$GOWORK_VALUE" in
+  ""|off) ;;
+  *) exit 1 ;;
+esac
+go mod init example.com/core-preflight || exit 1
+go get "github.com/outelier/core@<exact-candidate-sha>" || exit 1
+go list -m -json "github.com/outelier/core@<exact-candidate-sha>" || exit 1
+go mod download -json "github.com/outelier/core@<exact-candidate-sha>" || exit 1
+go mod verify || exit 1
+```
+
+After `cd` into the independent module, that single fail-closed check requires
+`go env GOWORK` to succeed and return empty or `off` so an inherited workspace
+cannot silently replace the module. Run the commands and the test below in that
+checked shell or context; in a later separate shell, reapply the same fail-closed
+check before them.
+
+Confirm the manifest has no unintended `replace`. The explicit
+`go list -m -json github.com/outelier/core@<exact-candidate-sha>` output resolves
+the candidate pseudo-version with `Origin.Hash` equal to
+`<exact-candidate-sha>`; a bare module query without `@version` omits
+`Origin.Hash` and cannot prove identity. Read `Origin.Hash` from the explicit
+list/download output, and the authenticated checksum (`Sum`) from the explicit
+`go mod download -json github.com/outelier/core@<exact-candidate-sha>` output
+verified through normal module resolution using the checksum database (do not
+disable `GOSUMDB`). Write independently authored tests that compile and exercise
+the exported Core APIs and validate an independently authored caller fixture,
+then run `go test ./... -count=1 || exit 1` in the same checked shell or
+context. Record the exact
+candidate SHA, the resolved pseudo-version or version, module checksum, and
+fixture provenance. This checks candidate usability without creating a tag.
 
 ## Pre-tag documentation readiness
 
@@ -404,18 +439,32 @@ unchanged and strictly read-only; this procedure contains no command to move it.
 ## Post-tag verification and handoff
 
 After pushing, independently resolve the published module and the existing
-workflow reference from an existing independent consumer module directory outside
-the Core checkout (not a copy or temporary workspace), using remote resolution
-rather than local refs. Confirm the same Go binary reports `go1.27.5` with
-`go env GOVERSION`, then run every module-resolution command with `GOWORK=off`:
+workflow reference from outside the Core checkout, using an existing independent
+consumer or the fresh-module sequence above adapted to `v0.1.2`. Confirm
+`go env GOVERSION` reports `go1.27.5`. For an existing independent consumer
+module, `cd` into it and reapply this same fail-closed check before the module
+commands; the existing-consumer path must not skip it, and the adapted
+fresh-module sequence above performs it after `cd`:
+
+```sh
+GOWORK_VALUE="$(go env GOWORK)" || exit 1
+case "$GOWORK_VALUE" in
+  ""|off) ;;
+  *) exit 1 ;;
+esac
+```
+
+Run the module-resolution and verification commands in that checked shell or
+context; in a later separate shell, reapply the same fail-closed check before
+continuing:
 
 ```bash
 go env GOVERSION
-env GOWORK=off go list -m -json github.com/outelier/core@v0.1.2 || exit 1
-env GOWORK=off go mod download -json github.com/outelier/core@v0.1.2 || exit 1
+go list -m -json github.com/outelier/core@v0.1.2 || exit 1
+go mod download -json github.com/outelier/core@v0.1.2 || exit 1
 
-# In an existing independent consumer module that requires v0.1.2:
-env GOWORK=off go mod verify || exit 1
+# In an independent consumer module or Core-owned fixture that requires v0.1.2:
+go mod verify || exit 1
 
 REMOTE_V010_OBJECT="$(git ls-remote https://github.com/outelier/core 'refs/tags/v0.1.0')" || exit 1
 REMOTE_V010_PEELED="$(git ls-remote https://github.com/outelier/core 'refs/tags/v0.1.0^{}')" || exit 1
@@ -439,9 +488,15 @@ test "${REMOTE_V0_PEELED%%[[:space:]]*}" = "$RECORDED_V0_PEELED" || exit 1
 test "${REMOTE_V0_OBJECT%%[[:space:]]*}" = "$RECORDED_V0_OBJECT" || exit 1
 ```
 
-Carry forward the `RECORDED_*` values captured before tagging. Every remote
-query captures output and checks its `git ls-remote` exit status before testing
-emptiness or comparing values, so network or authentication errors fail closed.
+For a Core-owned fixture, repeat the fail-closed fresh-module sequence using
+`@v0.1.2`, and confirm the explicit `go list -m -json
+"github.com/outelier/core@v0.1.2"` output (or explicit `go mod download -json
+"github.com/outelier/core@v0.1.2"`) reports the exact `v0.1.2` version with
+`Origin.Hash` equal to the recorded candidate commit and the matching
+authenticated checksum. Carry forward
+the `RECORDED_*` values captured before tagging. Every remote query captures
+output and checks its `git ls-remote` exit status before testing emptiness or
+comparing values, so network or authentication errors fail closed.
 Record the authenticated module checksum and each resolved ref. Compare the
 peeled `v0.1.2` tag (`v0.1.2^{}`) and the independently resolved module against
 the recorded candidate commit: both must identify that commit. Compare both the
@@ -449,9 +504,13 @@ unpeeled object ID and the peeled SHA of `v0.1.0` and `v0.1.1`, and the unpeeled
 object ID and peeled SHA of `v0`, against their pre-tag recorded values: all must
 match exactly. Record every comparison; any mismatch stops the handoff.
 
-Verify the reusable workflow with an authorized Core-owned acceptance run or an
-existing independent consumer fixture that uses the final `@v0` workflow and
-`core-ref: v0.1.2`; require successful collect and merge. An authorized Core
+Use an acceptance workflow fixture already authorized for this release, or
+obtain separate explicit authorization before creating, pushing, or dispatching
+one; publication approval does not authorize those external actions. Both
+acceptance options must be an authorized real workflow run: a Core-owned
+acceptance run or an independent consumer fixture (including a Core-owned
+independent acceptance fixture) using the final `@v0` workflow and
+`core-ref: v0.1.2`, and whose collect and merge succeed. An authorized Core
 release verifier with read access to Actions metadata records the run URL,
 attempt, and actual `referenced_workflows[].sha`. `git ls-remote` alone does not
 establish which workflow revision the run used. Compare the actual
@@ -460,15 +519,19 @@ before tagging, and verify both the peeled SHA and unpeeled object ID are
 unchanged. Any mismatch or failed pairing stops the handoff; do not write or
 substitute the workflow ref.
 
-For the consumer used for acceptance, verify the effective
-`github.com/outelier/core` module is `v0.1.2` with the authenticated checksum and
-no unintended `replace`, its CI pin is `core-ref: v0.1.2`, and its local coverage
-recipe default is `v0.1.2` with its `CORE_COVERGATE_REF` override verified. Record
-the consumer verification and stop the handoff on any mismatch. Block handoff if the final `@v0`/`core-ref: v0.1.2` pairing is unverified or if
-branch-coverage evidence remains missing or unresolved. If any post-tag
-verification, identity comparison, consumer check, or the acceptance run fails
-or mismatches, stop the handoff and report the failure; do not move, delete, or
-recreate the tag.
+For the consumer or Core-owned acceptance fixture used for acceptance, the
+effective `github.com/outelier/core` module must be `v0.1.2` with the authenticated
+checksum and no unintended `replace`, its CI pin `core-ref: v0.1.2`, and its
+local coverage recipe default `v0.1.2` with the `CORE_COVERGATE_REF` override
+verified. A Core-owned acceptance fixture may define its own CI pin, local
+coverage default, and override; the release verifier checks and records the
+actual effective values and behavior. Never require modifying another product for
+acceptance. Record the acceptance consumer/fixture verification and stop the
+handoff on any mismatch. Block handoff if the final `@v0`/`core-ref: v0.1.2`
+pairing is unverified or if branch-coverage evidence remains missing or
+unresolved. If any post-tag verification, identity comparison, consumer/fixture
+check, or the acceptance run fails or mismatches, stop the handoff and report the
+failure; do not move, delete, or recreate the tag.
 
 ## Release evidence
 
@@ -482,7 +545,8 @@ Record:
   branch-coverage evidence from an actually available documented method; missing
   or unresolved branch-coverage evidence is an explicit blocker that prevents
   tagging and handoff;
-- the independent preflight result and resolved pseudo-version;
+- the independent preflight result, resolved pseudo-version or version and module
+  checksum, and fixture provenance;
 - the authenticated module checksum;
 - each post-push resolved ref, the acceptance run URL and attempt, the actual
   `referenced_workflows[].sha`, and the final peeled `v0` revision;
@@ -491,8 +555,10 @@ Record:
   object ID and peeled SHA of `v0.1.0` and `v0.1.1`, and both the unpeeled object
   ID and peeled SHA of `v0`, match their pre-tag recorded values; the acceptance
   run's actual `referenced_workflows[].sha` matches the final peeled `v0`
-  revision; and the consumer has no unintended `replace`, with its CI pin, local
-  coverage default, and `CORE_COVERGATE_REF` override verified;
+  revision; and the acceptance consumer or Core-owned acceptance fixture has no
+  unintended `replace`, with the actual effective `core-ref: v0.1.2` CI pin,
+  local coverage default `v0.1.2`, and `CORE_COVERGATE_REF` override checked and
+  recorded by the release verifier;
 - before/after proof that both the peeled SHA and unpeeled object ID of the
   existing `v0` ref stayed unchanged;
 - the linked, reviewed public `documentation/` change and confirmation that
