@@ -104,18 +104,24 @@ relied-on contract to match a test.
 
 ## Exact Go toolchain and local verification
 
-Use Go `1.27.5` with the local toolchain for all outer Go invocations. Confirm
-that the same Go binary reports `go1.27.5`; `GOENV_VERSION` or another
-version-manager variable is not proof of the effective toolchain:
+Use Go `1.27.5` for all outer Go invocations. Confirm that the same Go binary
+reports `go1.27.5`; `GOENV_VERSION` or another version-manager variable is not
+proof of the effective toolchain:
 
 ```bash
-env GOTOOLCHAIN=local go env GOVERSION
+go env GOVERSION
 ```
 
-The output must be `go1.27.5`. Run every outer Go verification command with
-`GOTOOLCHAIN=local`, including focused and fail-first tests, package and full
-suites, lint/format checks, coverage collection, `just release-check`, native
-CI, the merge runner, independent preflight, and post-tag resolution.
+The output must be `go1.27.5`. Every outer Go verification command—including
+focused and fail-first tests, package and full suites, lint/format checks,
+coverage collection, `just release-check`, native CI, the merge runner,
+independent preflight, and post-tag resolution—must use that same Go `1.27.5`
+binary. The checked-in collector freezes `GOTOOLCHAIN=local` and its other
+environment settings for the subprocesses it launches; that frozen environment
+does not constrain the outer `go run` or `go test` invocation, so the local
+shell examples in this procedure omit the explicit `GOTOOLCHAIN=local` prefix.
+The checked-in Core CI workflows set `GOTOOLCHAIN=local` on their Go
+verification steps, and the workflow validator requires that setting.
 
 Verify the default `coverage/` path is absent before choosing the local gate.
 Never delete or move existing coverage artifacts to make room, never run
@@ -128,8 +134,8 @@ into the now-absent `coverage/`, and `audit` (`go mod verify` and `govulncheck`)
 
 ```bash
 test ! -e coverage || exit 1
-env GOTOOLCHAIN=local go test ./... -count=1
-env GOTOOLCHAIN=local just release-check
+go test ./... -count=1
+just release-check
 ```
 
 When `coverage/` already exists, do not overwrite it. Run the defined equivalent
@@ -140,10 +146,10 @@ collector with an explicit `--out`) and `just audit` for the audit checks:
 ```bash
 test -e coverage || exit 1
 test ! -e coverage-release || exit 1
-env GOTOOLCHAIN=local go test ./... -count=1
-env GOTOOLCHAIN=local just lint
-env GOTOOLCHAIN=local go run ./cmd/covergate collect --out coverage-release
-env GOTOOLCHAIN=local just audit
+go test ./... -count=1
+just lint
+go run ./cmd/covergate collect --out coverage-release
+just audit
 ```
 
 This covers the full Core suite, lint/format checks, `just release-check` (or its
@@ -209,7 +215,7 @@ and expects `core-ref: v0.1.2`:
 
 ```bash
 CALLER_FIXTURE=<absolute-path-to-independent-consumer-caller-yaml> \
-  env GOTOOLCHAIN=local go test ./internal/covergate \
+  go test ./internal/covergate \
   -run '^TestReusableWorkflowCallerContract$'
 ```
 
@@ -265,18 +271,17 @@ six-platform matrix, the full 40-character `GITHUB_SHA`, CI provenance, a clean
 checkout, module/Go-version agreement, canonical report bytes, the inventory
 digest, source/decision/statement witness recomputation, and untaken
 statement/decision rejection. Confirm native CI and the merge job asserted
-`GOTOOLCHAIN=local` and `go env GOVERSION` equal to `go1.27.5`. Record exact run
-URLs and results for all seven coverage jobs and the separate `check-commits`
-workflow. If the candidate changes, repeat candidate preparation and this gate
-with a new recorded SHA.
+`go env GOVERSION` equal to `go1.27.5`. Record exact run URLs and results for
+all seven coverage jobs and the separate `check-commits` workflow. If the
+candidate changes, repeat candidate preparation and this gate with a new
+recorded SHA.
 
 ## Independent preflight before tagging
 
 Use an existing independent consumer checkout or module outside the Core
 checkout; do not copy the Core repository and do not create a temporary
 workspace. Confirm the same Go binary reports `go1.27.5` with
-`env GOTOOLCHAIN=local go env GOVERSION`, and run every outer Go invocation with
-`GOTOOLCHAIN=local`. Fetch Core by the candidate commit SHA, verify its
+`go env GOVERSION`. Fetch Core by the candidate commit SHA, verify its
 dependencies, build against its exported packages, and validate the caller
 fixture. This checks candidate usability without creating a tag. Record the
 resolved pseudo-version and the candidate SHA as provenance.
@@ -405,16 +410,15 @@ After pushing, independently resolve the published module and the existing
 workflow reference from an existing independent consumer module directory outside
 the Core checkout (not a copy or temporary workspace), using remote resolution
 rather than local refs. Confirm the same Go binary reports `go1.27.5` with
-`env GOTOOLCHAIN=local go env GOVERSION`, then run every module-resolution
-command with `GOWORK=off` and `GOTOOLCHAIN=local`:
+`go env GOVERSION`, then run every module-resolution command with `GOWORK=off`:
 
 ```bash
-env GOTOOLCHAIN=local go env GOVERSION
-env GOTOOLCHAIN=local GOWORK=off go list -m -json github.com/outelier/core@v0.1.2 || exit 1
-env GOTOOLCHAIN=local GOWORK=off go mod download -json github.com/outelier/core@v0.1.2 || exit 1
+go env GOVERSION
+env GOWORK=off go list -m -json github.com/outelier/core@v0.1.2 || exit 1
+env GOWORK=off go mod download -json github.com/outelier/core@v0.1.2 || exit 1
 
 # In an existing independent consumer module that requires v0.1.2:
-env GOTOOLCHAIN=local GOWORK=off go mod verify || exit 1
+env GOWORK=off go mod verify || exit 1
 
 REMOTE_V010_OBJECT="$(git ls-remote https://github.com/outelier/core 'refs/tags/v0.1.0')" || exit 1
 REMOTE_V010_PEELED="$(git ls-remote https://github.com/outelier/core 'refs/tags/v0.1.0^{}')" || exit 1

@@ -91,17 +91,15 @@ the collector canonicalizes the overlay keys. Each Go subprocess therefore
 derives its physical working directory from its configured command directory,
 so decision hits are recorded for the expected identities on every platform.
 
-Verification and the collector's frozen measurement environment use the same
-toolchain setting: `GOTOOLCHAIN=local`. The frozen environment constrains only
-subprocesses launched by the collector; it does not constrain the outer `go
-run` or `go test` invocation. Every outer Go verification command—including
-focused tests, package and full suites, coverage collection, local release
-checks, native CI, the merge runner, and independent preflight—must run with
-`GOTOOLCHAIN=local` after confirming that the same Go binary reports
-`go1.27.5` via `go env GOVERSION`, for example:
+The frozen environment constrains only subprocesses launched by the collector;
+it does not constrain the outer `go run` or `go test` invocation. Every outer
+Go verification command—including focused tests, package and full suites,
+coverage collection, local release checks, native CI, the merge runner, and
+independent preflight—must confirm that the same Go binary reports `go1.27.5`
+via `go env GOVERSION`, for example:
 
 ```sh
-env GOTOOLCHAIN=local go env GOVERSION
+go env GOVERSION
 ```
 
 `GOENV_VERSION` or another version-manager variable is not proof of the
@@ -130,10 +128,10 @@ failure instead of silently skipping the gate. Its guard fails closed unless
 pairs are present. It checks out the consumer repository at `${{ github.sha }}`,
 downloads the six artifacts under `${{ runner.temp }}/coverage-reports` outside
 the clean checkout, and verifies the fixed inventory and every report with the
-checked-in gate. Every matrix job and the merge job set `GOTOOLCHAIN=local` for
-the outer Go invocation and assert, after `setup-go` and before running
-`just check` or the merge, that `go env GOVERSION` equals `go1.27.5`. There is
-no `continue-on-error`.
+checked-in gate. The checked-in CI workflow sets `GOTOOLCHAIN=local` on its Go
+steps, and every matrix job and the merge job assert, after `setup-go` and
+before running `just check` or the merge, that `go env GOVERSION` equals
+`go1.27.5`. There is no `continue-on-error`.
 
 ## Merge contract
 
@@ -190,20 +188,27 @@ jobs with `runs-on` and `steps`, read-only permissions, and no secrets. An
 additional job-level `uses` or reusable workflow call is rejected, and any
 step-level workflow call is rejected.
 
-The reusable workflow declares exactly those two string inputs and no secrets.
-It checks out `${{ github.repository }}` at `${{ github.sha }}`, never the core
-repository or core source. It passes inputs through environment variables,
-validates the version and tag before use in each job, and runs `just check`
-literally on each runner with `CORE_COVERGATE_REF` set to the validated
-`core-ref`. Each collection and merge job sets `GOTOOLCHAIN=local` for the
-outer Go invocation and asserts that `go env GOVERSION` equals the
-`go`-prefixed validated `go-version` input before invoking Go.
+The checked-in reusable workflow declares exactly those two string inputs and
+no secrets. It checks out `${{ github.repository }}` at `${{ github.sha }}`,
+never the core repository or core source. It passes inputs through environment
+variables, validates the version and tag before use in its coverage and merge
+jobs, and runs `just check` literally on each runner with
+`CORE_COVERGATE_REF` set to the validated `core-ref`. It enforces the same
+local-toolchain setting on its Go steps, and its collection and merge jobs
+assert that `go env GOVERSION` equals the `go`-prefixed validated `go-version`
+input before invoking Go. The existing published `@v0` ref has neither those
+version assertions nor the local-toolchain setting, and it does not validate
+both inputs in its merge job, although its merge command uses the
+caller-supplied `core-ref` and its coverage matrix validates the inputs; do not
+assume `@v0` contains candidate workflow improvements.
 
 The resolved reusable workflow commit cannot be read with
 `github.workflow_sha` inside the called workflow: in a callee that value
 identifies the caller workflow. Record the actual `referenced_workflows[].sha`
-from the authorized Actions run/attempt metadata at verification. Keep
-`permissions: contents: read`; no token permission change is needed.
+from the authorized Actions run/attempt metadata at verification and confirm
+the pairing; `git ls-remote` alone does not establish which workflow revision a
+run used. Keep `permissions: contents: read`; no token permission change is
+needed.
 
 ## Consumer repository setup
 
@@ -238,10 +243,10 @@ coverage:
 check: lint coverage
 ```
 
-After all six jobs pass, the reusable workflow merge independently validates
-`go-version` and `core-ref` before use, sets `GOTOOLCHAIN=local`, asserts the
-effective Go version, and runs the same caller-supplied pinned module tag with
-its validated environment:
+After all six jobs pass, the checked-in reusable workflow's merge job validates
+`go-version` and `core-ref` before use, asserts the effective Go version, and
+runs the same caller-supplied pinned module tag with its validated environment;
+the `@v0` caveat in Consumer wiring still applies:
 
 ```sh
 go run github.com/outelier/core/cmd/covergate@"$INPUT_CORE_REF" merge --reports "$COVERAGE_REPORTS"
@@ -277,20 +282,23 @@ for that commit, not a substitute for the matrix on any later revision.
 ### Reproduce locally
 
 Use an exact Go 1.27.5 toolchain. Confirm that the same Go binary reports
-`go1.27.5` with `GOTOOLCHAIN=local`; `GOENV_VERSION` is not proof of the
-effective toolchain:
+`go1.27.5`; `GOENV_VERSION` is not proof of the effective toolchain:
 
 ```sh
-env GOTOOLCHAIN=local go env GOVERSION
+go env GOVERSION
 ```
 
-Run every outer verification command with `GOTOOLCHAIN=local`:
+Run the outer verification commands; the guards fail closed before anything
+runs if `coverage-local` or `coverage` already exists, leaving existing
+artifacts untouched:
 
 ```sh
-env GOTOOLCHAIN=local go test ./... -count=1
-env GOTOOLCHAIN=local go vet ./...
-env GOTOOLCHAIN=local go run ./cmd/covergate collect --out coverage-local
-env GOTOOLCHAIN=local just check
+test ! -e coverage-local || exit 1
+test ! -e coverage || exit 1
+go test ./... -count=1
+go vet ./...
+go run ./cmd/covergate collect --out coverage-local
+just check
 ```
 
 Run each collection into an absent fresh output directory such as
@@ -303,13 +311,14 @@ that file for the exact missing statement or decision identity.
 runs `go run ./cmd/covergate collect --out coverage`, so `just check` writes the
 default `coverage/` directory and is safe only when `coverage/` is absent. Do
 not delete or move existing artifacts to make room. If `coverage/` already
-exists, use the documented equivalent steps with a fresh absent output
-directory:
+exists, use the documented equivalent steps with a fresh absent `coverage-local`
+path; its guard fails closed without touching existing artifacts:
 
 ```sh
-env GOTOOLCHAIN=local just lint
-env GOTOOLCHAIN=local go run ./cmd/covergate collect --out coverage-local
-env GOTOOLCHAIN=local just audit
+test ! -e coverage-local || exit 1
+just lint
+go run ./cmd/covergate collect --out coverage-local
+just audit
 ```
 
 `just lint` runs `go vet ./...` and `golangci-lint`; `just audit` runs
