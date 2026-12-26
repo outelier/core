@@ -1,38 +1,66 @@
 ---
 title: Releasing Core
-description: The conditional procedure for verifying and releasing the upcoming Core v0.1.2 module and readying the reusable workflow refs.
+description: The v0.1.2-specific conditional procedure for verifying and releasing a Core module and readying the reusable workflow refs, with the completed Core v0.1.2 release record.
 ---
+
+## Post-release status
+
+Core `v0.1.2` was released and independently verified at commit
+`8039b38a5b5415e041703ccac1eafe6e9d6c390e` (tag `v0.1.2`, annotated tag object
+`a0695db462dff4146f4d78c7c57a5be83b917e7b`) with authenticated module checksum
+`h1:QUN2d7FuislW66oOgYrYp2F04hzfZAjGL97QwuTl9Kk=`. Candidate CI
+([run 51878582133 attempt 2](https://github.com/outelier/core/actions/runs/51878582133))
+passed all six native jobs and the merge, and `check-commits`
+([run 51878582156](https://github.com/outelier/core/actions/runs/51878582156))
+passed. A Core-owned independent acceptance fixture commit
+`20ab4312eefc055350f0804c835adfe41d49b5a2` passed in
+[acceptance run 51886032958 attempt 1](https://github.com/outelier/core/actions/runs/51886032958)
+on all six platforms and the merge with 100% fixture coverage. Outflow `main` and
+the updated local Outrelease checkout remain pinned to Core `v0.1.1`; published
+Outrelease `main` (commit `7296c73908a805b47af778e71be451d9f24f70ba`) remains on
+Core `v0.1.0` with Go 1.27.4. No product was repinned by this release.
+The corresponding public documentation update is an uncommitted working-tree
+change and is not published.
+
+The candidate language below describes the pre-tag gates that had to be satisfied
+before `v0.1.2` was published; those gates have been met. These instructions are
+the `v0.1.2`-specific runbook: a future release must adapt the version-specific
+instructions rather than execute them as written.
 
 ## Scope
 
 This is a release procedure, not a publishing command. Do not tag, push,
 dispatch, or publish while following this page unless the applicable release has
-been explicitly approved and every gate below is satisfied. The procedure
-applies to the upcoming Core `v0.1.2` release, which follows the already-published
-`v0.1.0` and `v0.1.1` releases.
+been explicitly approved and every gate below is satisfied. The procedure was
+used for the now-released, independently verified Core `v0.1.2` release, which
+follows the already-published `v0.1.0` and `v0.1.1` releases.
 
-Current state:
+State at pre-tag preparation (historical for `v0.1.2`):
 
-- `v0.1.0` and `v0.1.1` exist as immutable Go module tags and must not be moved,
+- Only `v0.1.0` and `v0.1.1` existed as immutable Go module tags, and `v0.1.2`
+  was absent locally and remotely. Existing module tags must not be moved,
   recreated, or deleted.
+- Since publication, `v0.1.2` is likewise an immutable Go module tag and must
+  not be moved, recreated, or deleted.
 - `v0` is an existing reusable-workflow major alias. Treat it as strictly
   read-only for this release: do not move, delete, recreate, or force-push it.
   Record its peeled commit and unpeeled remote object ID before tagging and
   verify both are unchanged after tagging.
-- `v0.1.2` is a candidate, not a release, until the exact candidate commit has
-  passed the six-platform native CI, the separate `check-commits` workflow, and
-  all remaining release gates, and publication is explicitly authorized. Do not
-  describe `v0.1.2` as released or treat historical `v0.1.0` or `v0.1.1` evidence
-  as evidence for `v0.1.2`.
-- Until `v0.1.2` is published and independently verified, public documentation
-  and consumer pins must not claim `v0.1.2` is available. Public documentation
-  may continue to label `v0.1.2` behavior as unreleased and describe the
-  published `v0.1.1` as available. Do not update consumer pins or public
-  availability guidance before release verification.
+- Before publication, `v0.1.2` was a candidate, not a release, until the exact
+  candidate commit passed the six-platform native CI, the separate
+  `check-commits` workflow, and all remaining release gates, and publication was
+  explicitly authorized. That gate is now satisfied and `v0.1.2` is released and
+  independently verified (see Post-release status); historical `v0.1.0` or
+  `v0.1.1` evidence was not treated as evidence for `v0.1.2`.
+- Until `v0.1.2` was published and independently verified, public documentation
+  and consumer pins were not to claim `v0.1.2` was available. After release
+  verification, public availability documentation was updated to describe
+  released Core `v0.1.2` while keeping product pins unchanged (Outflow and the
+  local Outrelease checkout `v0.1.1`; published Outrelease `main` `v0.1.0`).
 - The historical `v0.1.0` release evidence in [Coverage and CI](coverage-and-ci.md)
-  remains historical evidence for `v0.1.0`; do not erase or rewrite it while
-  preparing `v0.1.2`. Any historical `v0.1.1` evidence stays separate from the
-  `v0.1.2` evidence and is not supplied by this page.
+  remains historical evidence for `v0.1.0`; it was not erased or rewritten while
+  preparing `v0.1.2`, and should not be. Any historical `v0.1.1` evidence stays
+  separate from the `v0.1.2` evidence and is not supplied by this page.
 
 The release candidate is one exact commit SHA. CI, the `v0.1.2` tag, and module
 resolution must identify that candidate. The existing `v0` workflow alias must
@@ -159,8 +187,9 @@ a new candidate, record its new SHA, and repeat every gate.
 The reusable workflow remains version-agnostic: the caller supplies exactly two
 string inputs, `go-version` and `core-ref`, and no secrets. `core-ref` is the
 exact Go module tag consumed by the workflow; the reusable workflow alias in
-`uses:` is `@v0`. Use `v0.1.2` only as the target caller example, not as a claim
-that it is already published:
+`uses:` is `@v0`. In the pre-tag `v0.1.2` procedure, `v0.1.2` was the target caller
+example; it is now published and independently verified (see Post-release
+status):
 
 ```yaml
 name: Consumer CI
@@ -203,7 +232,11 @@ runs `just check` with `CORE_COVERGATE_REF` set to the validated `core-ref`; use
 current stable Action majors; and has no `continue-on-error`. Verify the merge
 job runs `covergate merge` from the **same validated exact `core-ref`** used for
 collection, validating the input before use; a green merge job by itself is not
-evidence that it used the pinned module.
+evidence that it used the pinned module. These contract checks apply to the
+checked-in candidate workflow; they do not claim what the acceptance run's
+published workflow independently asserts. The Consumer wiring section of
+[Coverage and CI](coverage-and-ci.md) documents the distinction between the
+checked-in and published `@v0` workflows.
 
 Run the caller-contract test from the `core/` checkout root with the independent
 consumer fixture path supplied explicitly as an absolute path.
@@ -218,8 +251,9 @@ CALLER_FIXTURE=<absolute-path-to-independent-consumer-caller-yaml> \
 
 Consumer setup guidance must still require `/coverage/` in `.gitignore`,
 `*.go text eol=lf` in `.gitattributes`, and a portable `core_ref` variable using
-the exact released Core tag. Update that pin to `v0.1.2` only after publication
-and independent verification in the post-tag step. Fixture validation is
+the exact released Core tag. In the `v0.1.2` procedure, that pin was updated to
+`v0.1.2` only after publication and independent verification in the post-tag
+step. Fixture validation is
 necessary but does not replace the post-tag acceptance run.
 
 ## Candidate CI gate
@@ -326,16 +360,20 @@ Confirm the following maintainer pages are complete at the recorded candidate:
 - `core/docs/execution-and-git.md`
 - `core/docs/releasing-core.md`
 
-Review the actual linked `documentation/` change prepared by the release tasks,
-covering at least `documentation/content/4.references/5.cli-contract.md` and the
-affected product CLI pages. Confirm unreleased labeling, correct links, and
-ready-to-publish content, and record the reviewed documentation revision or
-snapshot alongside the Core candidate and applicable site verification.
+For the `v0.1.2` release, review the actual linked `documentation/` change
+prepared by the release tasks, covering at least
+`documentation/content/4.references/5.cli-contract.md` and the affected product
+CLI pages. Confirm labels were appropriate to the pre-release state, links were
+correct, and content was ready to publish, and record the reviewed documentation
+revision or snapshot alongside the Core candidate and applicable site
+verification.
 
-A note or an unstarted handoff is not readiness. The tag is blocked until both
-deliverables are ready. Runnable examples and consumer pins wait for independent
-post-tag verification; the availability announcement also waits for authorized
-public documentation publication.
+For the `v0.1.2` release, a note or an unstarted handoff was not readiness: the
+tag was blocked until both deliverables were ready, runnable examples and
+consumer pins waited for independent post-tag verification, and the availability
+announcement waited for authorized public documentation publication. Public
+documentation publication remains a separate gate; the current documentation
+update is an uncommitted working tree and is not published.
 
 ## Pre-tag checks and publication approval
 
@@ -541,15 +579,19 @@ For the consumer or Core-owned acceptance fixture used for acceptance, the
 effective `github.com/outelier/core` module must be `v0.1.2` with the authenticated
 checksum and no unintended `replace`, its CI pin `core-ref: v0.1.2`, and its
 local coverage recipe default `v0.1.2` with the `CORE_COVERGATE_REF` override
-verified. A Core-owned acceptance fixture may define its own CI pin, local
-coverage default, and override; the release verifier checks and records the
-actual effective values and behavior. Never require modifying another product for
-acceptance. Record the acceptance consumer/fixture verification and stop the
-handoff on any mismatch. Block handoff if the final `@v0`/`core-ref: v0.1.2`
-pairing is unverified or if branch-coverage evidence remains missing or
-unresolved. If any post-tag verification, identity comparison, consumer/fixture
-check, or the acceptance run fails or mismatches, stop the handoff and report the
-failure; do not move, delete, or recreate the tag.
+verified. A recorded override check such as `just --evaluate` only shows the
+variable resolved; it is not execution of an alternate collector, and alternate
+collector execution is claimed only where actually performed. This distinction
+does not weaken future verifier requirements. Never require modifying another
+product for acceptance. A Core-owned acceptance fixture may define its own CI
+pin, local coverage default, and override; the release verifier checks and
+records the actual effective values and behavior. Record the acceptance
+consumer/fixture verification and stop the handoff on any mismatch. Block
+handoff if the final `@v0`/`core-ref: v0.1.2` pairing is unverified or if
+branch-coverage evidence remains missing or unresolved. If any post-tag
+verification, identity comparison, consumer/fixture check, or the acceptance run
+fails or mismatches, stop the handoff and report the failure; do not move,
+delete, or recreate the tag.
 
 ## Release evidence
 
@@ -589,10 +631,11 @@ Keep the historical evidence for `v0.1.0` and `v0.1.1` separate from the `v0.1.2
 evidence. Record the optional policy contract (`UsagePolicy`, `JSONStreamPolicy`,
 `JSONErrorPolicy`), the collector's frozen subprocess environment contract, the
 configurable covergate timeout contract (`DefaultTimeout`, `Options.Timeout`,
-`--timeout`), and the linked public documentation change. After publication and
-independent verification, update Core maintainer release evidence and any
-affected public availability and pin guidance directly in `documentation/`.
-Actual product module pin updates belong to the product plans. This procedure
-does not deploy the user documentation site, and the availability announcement is
-blocked until the separate public documentation change is published and
-independent verification succeeds.
+`--timeout`), and the linked public documentation change. For the `v0.1.2` release, after
+publication and independent verification, Core maintainer release evidence and
+affected public availability and pin guidance were updated directly in
+`documentation/` as an uncommitted working-tree change. Actual product module
+pin updates still belong to the product plans. This procedure does not deploy
+the user documentation site, and the availability announcement remains blocked
+until the separate public documentation change is published and independent
+verification succeeds.

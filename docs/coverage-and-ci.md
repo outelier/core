@@ -172,7 +172,7 @@ jobs:
     uses: outelier/core/.github/workflows/reusable-go-ci.yml@v0
     with:
       go-version: "1.27.5"
-      core-ref: v0.1.1
+      core-ref: v0.1.2
 ```
 
 `go-version` must be an exact Go toolchain version and `core-ref` must be a
@@ -195,11 +195,10 @@ variables, validates the version and tag before use in its coverage and merge
 jobs, and runs `just check` literally on each runner with
 `CORE_COVERGATE_REF` set to the validated `core-ref`. Its collection and merge
 jobs assert that `go env GOVERSION` equals the `go`-prefixed validated
-`go-version` input before invoking Go. The existing published `@v0` ref has
-neither those version assertions nor the merge-job validation of both inputs,
-although its merge command uses the caller-supplied `core-ref` and its coverage
-matrix validates the inputs; do not assume `@v0` contains candidate workflow
-improvements.
+`go-version` input before invoking Go. The checked-in reusable workflow includes
+those version assertions and merge-job validation of both inputs. The existing
+published `@v0` ref does not include them, although its merge command uses the
+caller-supplied `core-ref` and its coverage matrix validates the inputs.
 
 The resolved reusable workflow commit cannot be read with
 `github.workflow_sha` inside the called workflow: in a callee that value
@@ -234,7 +233,7 @@ The consumer's `just check` must run its own coverage collection with a
 portable `just` variable that defaults the reference when CI does not set it:
 
 ```just
-core_ref := env("CORE_COVERGATE_REF", "v0.1.1")
+core_ref := env("CORE_COVERGATE_REF", "v0.1.2")
 
 coverage:
     go run "github.com/outelier/core/cmd/covergate@{{core_ref}}" collect --out coverage
@@ -277,6 +276,24 @@ independently: each Darwin and Linux report covered 4,014 of 4,014 statements
 and 3,093 of 3,093 decision outcomes; each Windows report covered 4,029 of
 4,029 statements and 3,105 of 3,105 decision outcomes. This is release evidence
 for that commit, not a substitute for the matrix on any later revision.
+
+### Core v0.1.2 release evidence
+
+Core `v0.1.2` was released at tag `v0.1.2` (annotated tag object
+`a0695db462dff4146f4d78c7c57a5be83b917e7b`, peeled commit
+`8039b38a5b5415e041703ccac1eafe6e9d6c390e`) with authenticated module checksum
+`h1:QUN2d7FuislW66oOgYrYp2F04hzfZAjGL97QwuTl9Kk=`. Candidate CI
+([run 51878582133 attempt 2](https://github.com/outelier/core/actions/runs/51878582133))
+passed all six native jobs and the merge, and `check-commits`
+([run 51878582156](https://github.com/outelier/core/actions/runs/51878582156))
+passed. A Core-owned independent acceptance fixture commit
+`20ab4312eefc055350f0804c835adfe41d49b5a2` passed in
+[acceptance run 51886032958 attempt 1](https://github.com/outelier/core/actions/runs/51886032958)
+on all six platforms and the merge with 100% fixture coverage. The Core
+documentation updates are post-tag and were not part of the `v0.1.2` candidate or
+tag. Outflow `main` and the updated local Outrelease checkout remain pinned to
+Core `v0.1.1`; published Outrelease `main` remains on Core `v0.1.0` with Go
+1.27.4. No product was repinned by this release.
 
 ### Reproduce locally
 
