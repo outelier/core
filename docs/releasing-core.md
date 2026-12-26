@@ -512,12 +512,30 @@ acceptance run or an independent consumer fixture (including a Core-owned
 independent acceptance fixture) using the final `@v0` workflow and
 `core-ref: v0.1.2`, and whose collect and merge succeed. An authorized Core
 release verifier with read access to Actions metadata records the run URL,
-attempt, and actual `referenced_workflows[].sha`. `git ls-remote` alone does not
-establish which workflow revision the run used. Compare the actual
-`referenced_workflows[].sha` with the peeled `v0` revision (`v0^{}`) recorded
-before tagging, and verify both the peeled SHA and unpeeled object ID are
-unchanged. Any mismatch or failed pairing stops the handoff; do not write or
-substitute the workflow ref.
+attempt, and the run's `referenced_workflows[]` entry (path, ref, and sha).
+`git ls-remote` alone does not establish which workflow revision the run used.
+Require the `outelier/core/.github/workflows/reusable-go-ci.yml@v0` path and
+`refs/tags/v0` ref, and compare the reported `sha` with the unpeeled `v0` tag
+object ID recorded before tagging. Using read-only Git object inspection,
+confirm that object is an annotated tag whose target is the recorded peeled
+`v0` commit, and confirm the pre-tag and post-tag tag object ID and peeled
+commit are both unchanged. Do not treat these observations as a universal
+GitHub API invariant for annotated tags. Any missing or wrong path, ref, tag
+type, target, or identity stops the handoff; do not write or substitute the
+workflow ref.
+
+To verify the recorded unpeeled `v0` tag object against the recorded peeled
+commit (read-only, failing closed on missing objects or any mismatch):
+
+```sh
+test -n "$RECORDED_V0_OBJECT" && test -n "$RECORDED_V0_PEELED" || exit 1
+git cat-file -e "$RECORDED_V0_OBJECT" || exit 1
+test "$(git cat-file -t "$RECORDED_V0_OBJECT")" = "tag" || exit 1
+TAG_TARGET="$(git cat-file -p "$RECORDED_V0_OBJECT" | awk '$1 == "object" { print $2; exit }')" || exit 1
+test "$TAG_TARGET" = "$RECORDED_V0_PEELED" || exit 1
+git cat-file -e "${RECORDED_V0_PEELED}^{commit}" || exit 1
+test "$(git rev-parse "${RECORDED_V0_OBJECT}^{commit}")" = "$RECORDED_V0_PEELED" || exit 1
+```
 
 For the consumer or Core-owned acceptance fixture used for acceptance, the
 effective `github.com/outelier/core` module must be `v0.1.2` with the authenticated
@@ -548,14 +566,17 @@ Record:
 - the independent preflight result, resolved pseudo-version or version and module
   checksum, and fixture provenance;
 - the authenticated module checksum;
-- each post-push resolved ref, the acceptance run URL and attempt, the actual
-  `referenced_workflows[].sha`, and the final peeled `v0` revision;
+- each post-push resolved ref, the acceptance run URL and attempt, the run's
+  `referenced_workflows[]` path, ref, and `sha`, and the recorded unpeeled tag
+  object and peeled `v0` revision;
 - the recorded identity comparisons: the peeled `v0.1.2` tag and the independently
   resolved module both identify the recorded candidate commit; both the unpeeled
   object ID and peeled SHA of `v0.1.0` and `v0.1.1`, and both the unpeeled object
   ID and peeled SHA of `v0`, match their pre-tag recorded values; the acceptance
-  run's actual `referenced_workflows[].sha` matches the final peeled `v0`
-  revision; and the acceptance consumer or Core-owned acceptance fixture has no
+  run's reported `referenced_workflows[].sha` matches the recorded unpeeled `v0`
+  tag object, and read-only Git object inspection confirms that object is an
+  annotated tag targeting the recorded peeled `v0` commit, with both unchanged;
+  and the acceptance consumer or Core-owned acceptance fixture has no
   unintended `replace`, with the actual effective `core-ref: v0.1.2` CI pin,
   local coverage default `v0.1.2`, and `CORE_COVERGATE_REF` override checked and
   recorded by the release verifier;
